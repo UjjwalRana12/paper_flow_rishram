@@ -1,0 +1,223 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  color-scheme: light;
+  --n8n-coral: #ff6d5a;
+  --n8n-coral-hover: #ff5a45;
+  --canvas-bg: #f9fafb;
+  --panel-border: #e5e7eb;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--canvas-bg);
+  color: #1f2937;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+/* ── React Flow — n8n light canvas ── */
+.react-flow {
+  background: var(--canvas-bg) !important;
+}
+
+.react-flow__node {
+  font-family: "Inter", system-ui, sans-serif;
+}
+
+.react-flow__edge-path {
+  stroke-width: 2;
+  stroke: #c4c9d4;
+}
+
+.react-flow__edge.selected .react-flow__edge-path,
+.react-flow__edge:hover .react-flow__edge-path {
+  stroke: #6366f1;
+  stroke-width: 2.5;
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  filter: drop-shadow(0 0 4px rgba(99, 102, 241, 0.35));
+}
+
+/* Drag edge endpoint to disconnect (reconnect handle) */
+.react-flow__edgeupdater {
+  cursor: grab;
+}
+
+.react-flow__connection-path {
+  stroke: #6366f1;
+  stroke-width: 2;
+}
+
+.react-flow__selection {
+  background: rgba(99, 102, 241, 0.08);
+  border: 1.5px dashed #6366f1;
+  border-radius: 4px;
+}
+
+.react-flow__controls {
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08) !important;
+  border: 1px solid var(--panel-border) !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+}
+
+.react-flow__controls button {
+  background: #ffffff !important;
+  border: none !important;
+  border-bottom: 1px solid #f3f4f6 !important;
+  color: #6b7280 !important;
+  fill: #6b7280 !important;
+  width: 28px !important;
+  height: 28px !important;
+}
+
+.react-flow__controls button:hover {
+  background: #f9fafb !important;
+  color: #374151 !important;
+  fill: #374151 !important;
+}
+
+.react-flow__controls button:last-child {
+  border-bottom: none !important;
+}
+
+.react-flow__minimap {
+  background: #ffffff !important;
+  border: 1px solid var(--panel-border) !important;
+  border-radius: 10px !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06) !important;
+}
+
+/* ── n8n-style node card ── */
+.n8n-node {
+  @apply rounded-xl border border-gray-200/90 bg-white transition-all duration-300;
+}
+
+.n8n-node-running {
+  @apply border-n8n-coral shadow-n8n-hover;
+  animation: node-pulse 1.6s ease-in-out infinite;
+}
+
+.n8n-node-done {
+  @apply border-emerald-400 bg-emerald-50/30;
+}
+
+.n8n-node-highlight {
+  @apply border-amber-400 bg-amber-50/40;
+  animation: highlight-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes highlight-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(251, 191, 36, 0);
+  }
+}
+
+@keyframes node-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(255, 109, 90, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(255, 109, 90, 0);
+  }
+}
+
+.exec-badge-running {
+  animation: exec-spin 2s linear infinite;
+}
+
+@keyframes exec-spin {
+  from { opacity: 0.7; }
+  50% { opacity: 1; }
+  to { opacity: 0.7; }
+}
+
+.n8n-handle {
+  @apply !h-[10px] !w-[10px] !rounded-full !border-[2.5px] !bg-white !shadow-sm;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.n8n-node:hover .n8n-handle,
+.n8n-node.selected .n8n-handle {
+  transform: scale(1.15);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+}
+
+/* ── Panel chrome ── */
+.panel {
+  @apply bg-white border-gray-200;
+}
+
+.panel-header {
+  @apply border-b border-gray-100 bg-white;
+}
+
+/* ── Inputs inside nodes ── */
+.node-input {
+  @apply w-full rounded-lg border border-gray-200 bg-gray-50/80 px-2.5 py-1.5 text-xs text-gray-800 placeholder-gray-400 outline-none transition;
+  @apply focus:border-indigo-300 focus:bg-white focus:ring-2 focus:ring-indigo-100;
+}
+
+.node-textarea {
+  @apply node-input min-h-[56px] resize-y leading-relaxed;
+}
+
+/* ── n8n coral primary button ── */
+.btn-n8n {
+  background: var(--n8n-coral);
+  color: white;
+  font-weight: 600;
+  transition: background 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
+}
+
+.btn-n8n:hover:not(:disabled) {
+  background: var(--n8n-coral-hover);
+  box-shadow: 0 4px 14px rgba(255, 109, 90, 0.35);
+}
+
+.btn-n8n:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn-n8n:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* ── Palette item drag feel ── */
+.palette-item {
+  @apply transition-all duration-150;
+}
+
+.palette-item:hover {
+  @apply -translate-y-px border-gray-300 bg-gray-50 shadow-sm;
+}
+
+.palette-item:active {
+  @apply translate-y-0 scale-[0.99];
+}
+
+/* ── Scrollbar (light) ── */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: #d1d5db;
+  border-radius: 99px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #9ca3af;
+}

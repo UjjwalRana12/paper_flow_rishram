@@ -1,0 +1,27 @@
+# LangGraph multi-agent orchestration
+langgraph>=1.1.0
+langchain-core>=1.0.0
+langchain-openai>=1.0.0
+
+# Config
+python-dotenv>=1.0.0
+
+# Internet bibliography (Crossref REST API)
+requests>=2.31.0
+
+# Markdown -> PDF (pure Python, no system binaries needed)
+markdown>=3.6
+fpdf2>=2.7.0
+Pillow>=10.0.0   # PNG decoding for embedded figures
+
+# Visual flow UI server
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.0.0
+
+# Database (Paper Flow only)
+supabase>=2.10.0
+psycopg2-binary>=2.9.9
+
+# Payments (Razorpay Standard Checkout)
+razorpay>=1.4.0
