@@ -13,6 +13,15 @@ export type NodeKind =
   | "originality"
   | "compile";
 
+export interface ReeditLimitInfo {
+  allowed: boolean;
+  remaining: number;
+  used: number;
+  max: number;
+  retry_after_seconds: number;
+  cooldown_seconds: number;
+}
+
 export interface SectionNodeData {
   label: string;
   title: string;
@@ -25,6 +34,7 @@ export interface SectionNodeData {
   linkedJobId?: string;
   linkedSectionId?: string;
   canReedit?: boolean;
+  reeditLimit?: ReeditLimitInfo;
   [key: string]: unknown;
 }
 
@@ -36,6 +46,8 @@ export interface PaperAuthor {
 export interface TopicNodeData {
   label: string;
   topic: string;
+  /** Locked after a paper completes — change via section re-edits or Start new paper */
+  topicLocked?: boolean;
   /** Up to 6 author name + email pairs */
   authors?: PaperAuthor[];
   [key: string]: unknown;
@@ -86,6 +98,7 @@ export interface ReeditProgress {
   sectionTitle?: string;
   message?: string;
   stage?: string;
+  mode?: "rewrite" | "deai" | "figure";
 }
 
 export interface JobStatus {
@@ -125,4 +138,5 @@ export interface JobStatus {
   failed_node_id?: string | null;
   can_resume?: boolean;
   notify_email?: string | null;
+  reedit_limits?: Record<string, ReeditLimitInfo>;
 }

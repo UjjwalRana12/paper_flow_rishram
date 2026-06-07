@@ -14,6 +14,7 @@ from writing.originality import (
     ORIGINALITY_WRITING_RULES,
     audit_full_paper,
     audit_section,
+    failing_section_ids,
 )
 from core.sections import plan_from_state
 from core.state import PaperState
@@ -74,6 +75,10 @@ class OriginalityAgent:
             if not settings.humanize_only_if_needed:
                 updated = self._ai_shield(spec.title, updated, registry)
                 rewrites += 1
+                updated, n2 = self._fix_if_broken(
+                    spec.title, updated, sources, registry,
+                )
+                rewrites += n2
             contents[spec.id] = updated
             registry |= build_phrase_registry(updated)
 
@@ -84,7 +89,21 @@ class OriginalityAgent:
             if not settings.humanize_only_if_needed:
                 abstract_out = self._ai_shield("Abstract", abstract_out, registry)
                 rewrites += 1
+                abstract_out, n2 = self._fix_if_broken(
+                    "Abstract", abstract_out, sources, registry,
+                )
+                rewrites += n2
             registry |= build_phrase_registry(abstract_out)
+
+        contents, abstract_out, rewrites = self._certify_paper(
+            contents,
+            abstract_out,
+            sources,
+            ordered_ids,
+            plan,
+            registry,
+            rewrites,
+        )
 
         report = audit_full_paper(contents, abstract_out, sources, ordered_ids=ordered_ids)
         ready = report.ok
@@ -104,6 +123,105 @@ class OriginalityAgent:
         if abstract_out is not None:
             out["abstract"] = abstract_out
         return out
+
+    def humanize_section(
+        self,
+        title: str,
+        text: str,
+        *,
+        sources: list[Work] | None = None,
+        registry: set[str] | None = None,
+    ) -> str:
+        """De-AI a single section: fix originality issues + force human rhythm.
+
+        Used by the per-section "Remove AI" action — keeps facts and citation
+        tokens intact while rewriting AI-sounding prose.
+        """
+        reg = set(registry or [])
+        cleaned, _ = self._ensure_clean(title, text, sources or [], reg)
+        return self._ai_shield(title, cleaned, reg)
+
+    def polish_section(
+        self,
+        title: str,
+        text: str,
+        *,
+        sources: list[Work] | None = None,
+        registry: set[str] | None = None,
+    ) -> tuple[str, set[str]]:
+        """Uniqueness + optional AI-shield for one section (re-edit path)."""
+        reg = set(registry or [])
+        updated, _ = self._ensure_clean(title, text, sources or [], reg)
+        if not settings.humanize_only_if_needed:
+            updated = self._ai_shield(title, updated, reg)
+        reg |= build_phrase_registry(updated)
+        return updated, reg
+
+    def _fix_if_broken(
+        self,
+        title: str,
+        text: str,
+        sources: list[Work],
+        registry: set[str],
+    ) -> tuple[str, int]:
+        """AI-shield can reintroduce template phrasing — scrub again if needed."""
+        if audit_section(text, sources, phrase_registry=registry).ok:
+            return text, 0
+        return self._ensure_clean(title, text, sources, registry)
+
+    def _certify_paper(
+        self,
+        contents: dict,
+        abstract_out: str | None,
+        sources: list[Work],
+        ordered_ids: list[str],
+        plan,
+        registry: set[str],
+        rewrites: int,
+    ) -> tuple[dict, str | None, int]:
+        """Extra passes on sections that still fail full-paper guards."""
+        for _ in range(settings.originality_cert_rounds):
+            report = audit_full_paper(
+                contents, abstract_out, sources, ordered_ids=ordered_ids,
+            )
+            if report.ok:
+                break
+            failing = failing_section_ids(report.issues)
+            if not failing:
+                break
+
+            for spec in plan:
+                if spec.id not in failing:
+                    continue
+                text = contents.get(spec.id)
+                if not text:
+                    continue
+                updated, n = self._ensure_clean(spec.title, text, sources, registry)
+                rewrites += n
+                if not settings.humanize_only_if_needed:
+                    updated = self._ai_shield(spec.title, updated, registry)
+                    rewrites += 1
+                    updated, n2 = self._fix_if_broken(
+                        spec.title, updated, sources, registry,
+                    )
+                    rewrites += n2
+                contents[spec.id] = updated
+                registry |= build_phrase_registry(updated)
+
+            if "abstract" in failing and abstract_out:
+                updated, n = self._ensure_clean("Abstract", abstract_out, sources, registry)
+                rewrites += n
+                if not settings.humanize_only_if_needed:
+                    updated = self._ai_shield("Abstract", updated, registry)
+                    rewrites += 1
+                    updated, n2 = self._fix_if_broken(
+                        "Abstract", updated, sources, registry,
+                    )
+                    rewrites += n2
+                abstract_out = updated
+                registry |= build_phrase_registry(abstract_out)
+
+        return contents, abstract_out, rewrites
 
     def _ensure_clean(
         self, title: str, text: str, sources: list[Work], registry: set[str]

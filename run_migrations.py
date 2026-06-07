@@ -28,6 +28,9 @@ MIGRATIONS = [
     "schema_referral_v2.sql",
     "schema_referral_program.sql",
     "schema_wallet_rpc.sql",
+    "schema_pricing_settings.sql",
+    "schema_razorpay.sql",
+    "schema_concurrency_fixes.sql",
 ]
 
 

@@ -12,19 +12,22 @@ import {
   adminTopup,
   generateAdminReferralCode,
   fetchAdminPapers,
+  fetchAdminPricingSettings,
   fetchAdminReferralCodes,
   fetchAdminReferralEvents,
   fetchAdminReferralSettings,
   fetchAdminUsers,
   openProtectedDownload,
+  saveAdminPricingSettings,
   saveAdminReferralSettings,
   type AdminPaperRow,
+  type PricingSettings,
   type ReferralEventRow,
   type ReferralSettings,
   type UserProfile,
 } from "../api/client";
 
-type Tab = "papers" | "users" | "referrals";
+type Tab = "papers" | "users" | "pricing" | "referrals";
 type RefSub = "settings" | "vouchers" | "activity";
 
 function fmtDate(iso?: string) {
@@ -57,6 +60,8 @@ export default function AdminPage({ onBack }: { onBack: () => void }) {
   const [codes, setCodes] = useState<Record<string, unknown>[]>([]);
   const [events, setEvents] = useState<ReferralEventRow[]>([]);
   const [refSettings, setRefSettings] = useState<ReferralSettings | null>(null);
+  const [pricingSettings, setPricingSettings] = useState<PricingSettings | null>(null);
+  const [savingPricing, setSavingPricing] = useState(false);
   const [refSub, setRefSub] = useState<RefSub>("settings");
   const [savingSettings, setSavingSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -74,18 +79,20 @@ export default function AdminPage({ onBack }: { onBack: () => void }) {
     setLoading(true);
     setError(null);
     try {
-      const [p, u, c, ev, rs] = await Promise.all([
+      const [p, u, c, ev, rs, ps] = await Promise.all([
         fetchAdminPapers(),
         fetchAdminUsers(),
         fetchAdminReferralCodes(),
         fetchAdminReferralEvents(),
         fetchAdminReferralSettings(),
+        fetchAdminPricingSettings(),
       ]);
       setPapers(p);
       setUsers(u);
       setCodes(c);
       setEvents(ev);
       setRefSettings(rs);
+      setPricingSettings(ps);
       if (!newDiscount && rs.voucher_discount_percent) {
         setNewDiscount(String(rs.voucher_discount_percent));
       }
@@ -131,6 +138,24 @@ export default function AdminPage({ onBack }: { onBack: () => void }) {
     await load();
   };
 
+  const handleSavePricing = async () => {
+    if (!pricingSettings) return;
+    setSavingPricing(true);
+    setError(null);
+    try {
+      const saved = await saveAdminPricingSettings(pricingSettings);
+      setPricingSettings(saved);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Save failed");
+    } finally {
+      setSavingPricing(false);
+    }
+  };
+
+  const setPricingField = (k: keyof PricingSettings, v: string) => {
+    setPricingSettings((s) => (s ? { ...s, [k]: parseFloat(v) || 0 } : s));
+  };
+
   const handleSaveSettings = async () => {
     if (!refSettings) return;
     setSavingSettings(true);
@@ -159,7 +184,7 @@ export default function AdminPage({ onBack }: { onBack: () => void }) {
           </button>
           <div>
             <h1 className="text-lg font-bold text-gray-800">Admin Panel</h1>
-            <p className="text-xs text-gray-500">Papers, users, one-time referral codes</p>
+            <p className="text-xs text-gray-500">Papers, users, pricing, referral codes</p>
           </div>
         </div>
         <button type="button" onClick={load} className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium">
@@ -169,7 +194,7 @@ export default function AdminPage({ onBack }: { onBack: () => void }) {
 
       <div className="mx-auto max-w-7xl p-6">
         <div className="mb-4 flex gap-2">
-          {(["papers", "users", "referrals"] as Tab[]).map((t) => (
+          {(["papers", "users", "pricing", "referrals"] as Tab[]).map((t) => (
             <button
               key={t}
               type="button"
@@ -319,6 +344,66 @@ export default function AdminPage({ onBack }: { onBack: () => void }) {
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {!loading && tab === "pricing" && pricingSettings && (
+          <div className="panel rounded-xl border p-5">
+            <h3 className="mb-1 text-sm font-bold text-gray-800">Paper & payment pricing (all users)</h3>
+            <p className="mb-4 text-[11px] text-gray-500">
+              Shown on the run panel as <span className="line-through">list</span> → sale price. Wallet is charged the
+              sale price on every run — enforced server-side; users cannot change this from the UI.
+            </p>
+            <div className="grid gap-4 sm:grid-cols-3">
+              <label className="text-xs">
+                <span className="font-semibold text-gray-600">List price ₹ (strikethrough)</span>
+                <p className="mb-1 text-[10px] text-gray-400">Original MRP shown crossed out — e.g. 2000</p>
+                <input
+                  type="number"
+                  min={1}
+                  value={pricingSettings.list_price_inr}
+                  onChange={(e) => setPricingField("list_price_inr", e.target.value)}
+                  className="w-full rounded-lg border px-3 py-2"
+                />
+              </label>
+              <label className="text-xs">
+                <span className="font-semibold text-gray-600">Sale price ₹ (actual charge)</span>
+                <p className="mb-1 text-[10px] text-gray-400">Deducted from wallet per paper — min ₹1</p>
+                <input
+                  type="number"
+                  min={1}
+                  value={pricingSettings.sale_price_inr}
+                  onChange={(e) => setPricingField("sale_price_inr", e.target.value)}
+                  className="w-full rounded-lg border px-3 py-2"
+                />
+              </label>
+              <label className="text-xs">
+                <span className="font-semibold text-gray-600">Razorpay default top-up ₹</span>
+                <p className="mb-1 text-[10px] text-gray-400">Default wallet recharge amount — e.g. 1 for test</p>
+                <input
+                  type="number"
+                  min={1}
+                  value={pricingSettings.razorpay_default_topup_inr}
+                  onChange={(e) => setPricingField("razorpay_default_topup_inr", e.target.value)}
+                  className="w-full rounded-lg border px-3 py-2"
+                />
+              </label>
+            </div>
+            <div className="mt-4 rounded-lg border border-indigo-100 bg-indigo-50/60 px-3 py-2 text-[10px] text-indigo-900">
+              Preview:{" "}
+              <span className="line-through text-gray-500">
+                ₹{pricingSettings.list_price_inr.toLocaleString("en-IN")}
+              </span>{" "}
+              <strong>₹{pricingSettings.sale_price_inr.toLocaleString("en-IN")}</strong> per paper
+            </div>
+            <button
+              type="button"
+              disabled={savingPricing}
+              onClick={handleSavePricing}
+              className="btn-n8n mt-4 rounded-lg px-5 py-2 text-xs"
+            >
+              {savingPricing ? "Saving…" : "Save pricing for all users"}
+            </button>
           </div>
         )}
 

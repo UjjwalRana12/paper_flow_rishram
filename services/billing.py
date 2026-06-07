@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
-from core.config import settings
+from services.pricing_settings_store import get_list_price_inr, get_sale_price_inr
 from services.referral_settings_store import get_referral_settings
 from services.referrals_store import finalize_referral_usage, normalize_code, resolve_referral
 from services.wallet_store import charge_paper, get_balance, refund_paper
 
-PAPER_COST = settings.paper_cost_inr
+
+def paper_cost_inr() -> float:
+    """Current sale price — always read from admin pricing settings."""
+    return get_sale_price_inr()
+
+
+def effective_cost(referral_code: str | None, user_id: str | None = None) -> tuple[float, dict | None]:
+    base = paper_cost_inr()
+    ref = resolve_referral(referral_code, user_id) if referral_code else None
+    return _price_from_ref(base, ref), ref
 
 
 def _price_from_ref(base: float, ref: dict | None) -> float:
@@ -20,34 +29,45 @@ def _price_from_ref(base: float, ref: dict | None) -> float:
         price = base * (1 - pct / 100)
     if fixed:
         price = max(0, price - fixed)
-    return round(price, 2)
-
-
-def effective_cost(referral_code: str | None, user_id: str | None = None) -> tuple[float, dict | None]:
-    base = float(PAPER_COST)
-    ref = resolve_referral(referral_code, user_id) if referral_code else None
-    return _price_from_ref(base, ref), ref
+    return round(max(1.0, price), 2)
 
 
 def pricing_info(referral_code: str | None = None, user_id: str | None = None) -> dict:
+    base = paper_cost_inr()
+    list_price = get_list_price_inr()
     price, ref = effective_cost(referral_code, user_id)
     cfg = get_referral_settings()
-    saved = round(float(PAPER_COST) - price, 2) if ref else 0
+    promo_save = round(max(0, list_price - base), 2)
+    ref_save = round(base - price, 2) if ref else 0
+    saved = round(list_price - price, 2) if ref else promo_save
     return {
-        "paper_cost_inr": PAPER_COST,
+        "list_price_inr": list_price,
+        "paper_cost_inr": base,
+        "sale_price_inr": base,
         "effective_cost_inr": price,
         "currency": "INR",
+        "promo_save_inr": promo_save,
         "referral_applied": ref.get("code") if ref else None,
         "referral_type": ref.get("type") if ref else None,
         "discount_percent": ref.get("discount_percent") if ref else 0,
         "discount_amount": ref.get("discount_amount") if ref else 0,
         "you_save_inr": saved,
+        "referral_save_inr": ref_save,
         "referrer_bonus_inr": float(cfg.get("referrer_bonus_inr") or 0) if ref and ref.get("owner_user_id") else 0,
     }
 
 
-def check_can_run(profile: dict, referral_code: str | None = None) -> str | None:
-    if profile.get("is_admin"):
+def check_can_run(
+    profile: dict,
+    referral_code: str | None = None,
+    *,
+    email: str | None = None,
+) -> str | None:
+    # Admins never pay — match the charge step's email-aware test so an
+    # ADMIN_EMAILS user (is_admin column still false) isn't blocked here.
+    from services.admin_store import is_admin_user
+
+    if is_admin_user(profile, email):
         return None
 
     uid = profile.get("id")
@@ -81,7 +101,7 @@ def finalize_referral(
 ) -> None:
     if not referral_code or not user_id:
         return
-    base = float(PAPER_COST)
+    base = paper_cost_inr()
     charged = float(cost_charged) if cost_charged is not None else base
     discount = max(0, round(base - charged, 2))
     finalize_referral_usage(

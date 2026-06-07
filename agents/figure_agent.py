@@ -92,6 +92,33 @@ class FigureAgent:
         merged = {**contents, **updates}
         return {"section_contents": merged}
 
+    def generate_section_figure(
+        self, state: PaperState, spec: SectionSpec, text: str, prompt: str
+    ) -> str | None:
+        """Generate ONE figure from an explicit prompt and return the section
+        text with the figure appended (prior figures replaced). None if images
+        are disabled or generation fails. Backs the per-section "Generate image".
+        """
+        if not settings.enable_images:
+            return None
+        path = FIGURES_DIR / f"fig-{uuid.uuid4().hex[:8]}.png"
+        saved = generate_image(self._enrich_prompt(prompt, state), path)
+        if not saved:
+            return None
+        caption = self._clean(f"Schematic illustrating {spec.title.lower()}")
+        alt = caption.replace("[", " ").replace("]", " ")
+        body = self._strip_figures(text)
+        block = f"\n\n![{alt}]({saved.resolve()})\n\n*Figure: {caption}*"
+        return body.rstrip() + block
+
+    @staticmethod
+    def _strip_figures(text: str) -> str:
+        """Remove previously embedded figure blocks so a re-generate replaces
+        rather than stacks images."""
+        text = re.sub(r"\n*!\[[^\]]*\]\([^)]*\)\n*", "\n", text)
+        text = re.sub(r"\n*\*Figure[^\n]*\*\n*", "\n", text)
+        return text.strip()
+
     def _plan_figure(self, state: PaperState, spec: SectionSpec, text: str) -> dict:
         user_prompt = (spec.figure_prompt or "").strip()
         if user_prompt:

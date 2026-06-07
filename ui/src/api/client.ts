@@ -155,14 +155,18 @@ export interface UserProfile {
 }
 
 export interface PricingInfo {
+  list_price_inr?: number;
   paper_cost_inr: number;
+  sale_price_inr?: number;
   effective_cost_inr: number;
   currency: string;
+  promo_save_inr?: number;
   referral_applied?: string | null;
   referral_type?: string | null;
   discount_percent?: number;
   discount_amount?: number;
   you_save_inr?: number;
+  referral_save_inr?: number;
   referrer_bonus_inr?: number;
 }
 
@@ -185,6 +189,13 @@ export interface ReferralSettings {
   referrer_bonus_inr: number;
   voucher_discount_percent: number;
   voucher_discount_amount: number;
+}
+
+export interface PricingSettings {
+  list_price_inr: number;
+  sale_price_inr: number;
+  razorpay_default_topup_inr: number;
+  updated_at?: string;
 }
 
 export interface ReferralEventRow {
@@ -315,6 +326,33 @@ export async function saveAdminReferralSettings(settings: Partial<ReferralSettin
   return data.settings;
 }
 
+export async function fetchAdminPricingSettings(): Promise<PricingSettings> {
+  const res = await fetch(`${API}/admin/pricing-settings`, { headers: authHeaders() });
+  if (!res.ok) throw new Error("Admin access required");
+  const data = await res.json();
+  return data.settings;
+}
+
+export async function saveAdminPricingSettings(settings: Partial<PricingSettings>): Promise<PricingSettings> {
+  const res = await fetch(`${API}/admin/pricing-settings`, {
+    method: "PUT",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(settings),
+  });
+  if (!res.ok) {
+    let detail = "Failed to save pricing";
+    try {
+      const err = await res.json();
+      detail = (err as { detail?: string }).detail || detail;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail);
+  }
+  const data = await res.json();
+  return data.settings;
+}
+
 export async function fetchAdminReferralEvents(): Promise<ReferralEventRow[]> {
   const res = await fetch(`${API}/admin/referral-events`, { headers: authHeaders() });
   if (!res.ok) throw new Error("Admin access required");
@@ -354,10 +392,17 @@ export interface AppSettings {
   app_base_url: string;
   supabase_enabled?: boolean;
   auth_required?: boolean;
+  list_price_inr?: number;
   paper_cost_inr?: number;
+  sale_price_inr?: number;
   razorpay_enabled?: boolean;
+  razorpay_mode?: "live" | "test";
+  razorpay_live?: boolean;
   razorpay_key_id?: string | null;
   razorpay_default_topup_inr?: number;
+  reedit_cooldown_seconds?: number;
+  reedit_max_per_section?: number;
+  reedit_window_seconds?: number;
 }
 
 export interface RazorpayOrderResponse {
@@ -478,6 +523,99 @@ export async function resumeJob(
   if (!res.ok) {
     const err = await res.text();
     throw new Error(err || "Resume failed");
+  }
+  const data = await res.json();
+  return data.job_id as string;
+}
+
+export async function fetchPaperPreviewHtml(
+  resourceId: string,
+  templateId: string,
+  opts?: { useJob?: boolean; highlights?: boolean },
+): Promise<string> {
+  const useJob = opts?.useJob !== false;
+  const base = useJob
+    ? `${API}/jobs/${encodeURIComponent(resourceId)}/preview`
+    : `${API}/papers/${encodeURIComponent(resourceId)}/preview`;
+  const params = new URLSearchParams({ template: templateId });
+  if (opts?.highlights) params.set("highlights", "true");
+  const res = await fetch(`${base}?${params.toString()}`, {
+    headers: authHeaders(),
+  });
+  if (!res.ok) {
+    let detail = "Could not load preview";
+    try {
+      const err = await res.json();
+      detail = (err as { detail?: string }).detail || detail;
+    } catch {
+      detail = (await res.text()) || detail;
+    }
+    throw new Error(detail);
+  }
+  return res.text();
+}
+
+export interface SectionAudit {
+  id: string;
+  title: string;
+  score: number;
+  passed: boolean;
+  issues: string[];
+  highlights: string[];
+  severe_highlights: string[];
+}
+
+export interface ChecklistItem {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface PaperAuditReport {
+  ready: boolean;
+  score: number;
+  section_count: number;
+  passed_sections: number;
+  sections: SectionAudit[];
+  abstract: SectionAudit | null;
+  checklist: ChecklistItem[];
+  highlights: string[];
+  severe_highlights: string[];
+  turnitin_ready: boolean;
+}
+
+export async function fetchPaperAudit(jobId: string): Promise<PaperAuditReport> {
+  const res = await fetch(`${API}/jobs/${encodeURIComponent(jobId)}/audit`, {
+    headers: authHeaders(),
+  });
+  if (!res.ok) {
+    let detail = "Audit unavailable";
+    try {
+      const err = await res.json();
+      detail = (err as { detail?: string }).detail || detail;
+    } catch {
+      detail = (await res.text()) || detail;
+    }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export async function fixFlaggedSections(jobId: string): Promise<string> {
+  const res = await fetch(`${API}/jobs/${encodeURIComponent(jobId)}/audit/fix-flagged`, {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  if (!res.ok) {
+    let detail = "Fix failed";
+    try {
+      const err = await res.json();
+      detail = (err as { detail?: string }).detail || detail;
+    } catch {
+      detail = (await res.text()) || detail;
+    }
+    throw new Error(detail);
   }
   const data = await res.json();
   return data.job_id as string;
@@ -607,24 +745,34 @@ export async function loadSharedWorkflow(shareId: string): Promise<{ nodes: Flow
   return { nodes: data.nodes, edges: data.edges };
 }
 
+export type ReeditMode = "rewrite" | "deai" | "figure";
+
 export async function reeditSection(
   jobId: string,
   nodeId: string,
   nodes: FlowNode[],
   edges: FlowEdge[],
+  mode: ReeditMode = "rewrite",
 ): Promise<string> {
   const res = await fetch(`${API}/jobs/${jobId}/reedit`, {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       node_id: nodeId,
+      mode,
       nodes: nodes.map((n) => ({ id: n.id, type: n.type, position: n.position, data: n.data })),
       edges: edges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
     }),
   });
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(err || "Re-edit failed");
+    let detail = "Re-edit failed";
+    try {
+      const err = await res.json();
+      detail = (err as { detail?: string }).detail || detail;
+    } catch {
+      detail = (await res.text()) || detail;
+    }
+    throw new Error(detail);
   }
   const data = await res.json();
   return data.job_id as string;

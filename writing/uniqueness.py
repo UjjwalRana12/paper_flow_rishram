@@ -68,8 +68,14 @@ def check_internal_reuse(text: str, registry: set[str]) -> list[str]:
     return hits[:6]
 
 
-def check_overused_words(text: str, threshold: float = 0.04) -> list[str]:
+def check_overused_words(text: str, threshold: float | None = None) -> list[str]:
     """Flag content words repeated too often (reads as non-unique / template)."""
+    if threshold is None:
+        try:
+            from core.config import settings
+            threshold = 0.035 if settings.turnitin_strict else 0.04
+        except Exception:
+            threshold = 0.04
     words = re.findall(r"[a-z]{5,}", text.lower())
     if len(words) < 80:
         return []

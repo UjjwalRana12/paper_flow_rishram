@@ -73,7 +73,12 @@ class Reviewer:
             )
 
         # Fast path: deterministic guards passed → skip expensive LLM judge.
-        if settings.fast_review and pre.ok and not pre_feedback:
+        if (
+            settings.fast_review
+            and not settings.turnitin_strict
+            and pre.ok
+            and not pre_feedback
+        ):
             cite_ok = self._citations_valid(draft, allowed_citations)
             if cite_ok:
                 return Review(approved=True, score=9, feedback="")

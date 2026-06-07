@@ -6,6 +6,7 @@ import {
   Panel,
   ReactFlow,
   ReactFlowProvider,
+  useReactFlow,
   SelectionMode,
   addEdge,
   reconnectEdge,
@@ -17,8 +18,10 @@ import {
   type OnSelectionChangeParams,
 } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
-import { Link2Off, Loader2, Play, Printer, Redo2, Trash2, Undo2, Workflow, Zap } from "lucide-react";
+import { Link2Off, Loader2, Menu, Play, Printer, Redo2, Trash2, Undo2, Workflow, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import MobileBottomBar from "./MobileBottomBar";
+import StudioSteps, { type StudioStep } from "./StudioSteps";
 import {
   fetchNodeTypes,
   fetchSettings,
@@ -31,8 +34,15 @@ import {
   startRun,
   subscribeJobEvents,
   type AppSettings,
+  type ReeditMode,
 } from "../api/client";
 import { duplicateWorkflow } from "../utils/duplicateWorkflow";
+import {
+  clearNodeSelection,
+  separateOverlappingSelected,
+  selectedNodes,
+} from "../utils/canvasSelection";
+import { layoutTemplateNodes } from "../utils/layoutWorkflow";
 import { useFlowHistory } from "../utils/useFlowHistory";
 import { useAuth } from "../context/AuthContext";
 import QualityBadge from "./QualityBadge";
@@ -111,12 +121,33 @@ const nodeTypes = {
 
 const defaultEdge = {
   type: "smoothstep" as const,
-  animated: true,
+  animated: false,
   style: { stroke: EDGE_COLOR, strokeWidth: 2 },
 };
 
+const defaultEdgeOptions = {
+  ...defaultEdge,
+  selectable: true,
+  focusable: true,
+} as const;
+
+/** Fit viewport once after the workflow loads — avoid `fitView` prop (re-runs every render). */
+function FitViewOnce({ ready }: { ready: boolean }) {
+  const { fitView } = useReactFlow();
+  const done = useRef(false);
+  useEffect(() => {
+    if (!ready || done.current) return;
+    const id = requestAnimationFrame(() => {
+      fitView({ padding: 0.25, duration: 200 });
+      done.current = true;
+    });
+    return () => cancelAnimationFrame(id);
+  }, [ready, fitView]);
+  return null;
+}
+
 function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
-  const { user, profile, refreshProfile } = useAuth();
+  const { user, profile, refreshProfile, isAdmin } = useAuth();
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<FlowEdge>([]);
   const [palette, setPalette] = useState<Awaited<ReturnType<typeof fetchNodeTypes>>>([]);
@@ -124,7 +155,11 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   const [job, setJob] = useState<JobStatus | null>(null);
   const [showPanel, setShowPanel] = useState(true);
   const [showExport, setShowExport] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [studioStep, setStudioStep] = useState<StudioStep>("build");
   const [lastJobId, setLastJobId] = useState<string | null>(null);
+  // True once a full paper has finished — locks new runs; only section re-edits allowed.
+  const [paperCompleted, setPaperCompleted] = useState(false);
   const [reeditProgress, setReeditProgress] = useState<ReeditProgress | null>(null);
   const [lastReedit, setLastReedit] = useState<LastReedit | null>(null);
   const [previewRevision, setPreviewRevision] = useState(1);
@@ -135,7 +170,6 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   const [runHint, setRunHint] = useState<string | null>(null);
   const [notifyEmail, setNotifyEmail] = useState("");
   const [referralCode, setReferralCode] = useState("");
-  const [selection, setSelection] = useState<OnSelectionChangeParams>({ nodes: [], edges: [] });
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
   const history = useFlowHistory();
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -144,6 +178,15 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   const edgeReconnectSuccessful = useRef(true);
   const completedNodesRef = useRef<Set<string>>(new Set());
   const prevActiveRef = useRef<string | null>(null);
+  const paperCompletedRef = useRef(paperCompleted);
+  const applyWorkflowRef = useRef<
+    (wfNodes: FlowNode[], wfEdges: FlowEdge[], opts?: { saveHistory?: boolean; clearHistory?: boolean; force?: boolean }) => void
+  >(() => {});
+  const linkNodesToJobRef = useRef<(job: JobStatus) => void>(() => {});
+  const selectionSpreadKey = useRef("");
+  const [canvasReady, setCanvasReady] = useState(false);
+
+  paperCompletedRef.current = paperCompleted;
 
   useEffect(() => {
     nodesRef.current = nodes;
@@ -159,27 +202,43 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
 
   const applyExecutionState = useCallback(
     (activeId: string | null, completed: Set<string>) => {
-      setNodes((nds) =>
-        nds.map((n) => ({
-          ...n,
-          data: {
-            ...n.data,
-            executionStatus:
-              n.id === activeId ? "running" : completed.has(n.id) ? "done" : "idle",
-          },
-        })),
-      );
-      setEdges((eds) =>
-        eds.map((e) => ({
-          ...e,
-          animated: e.target === activeId || completed.has(e.target),
-          style: {
-            stroke:
-              e.target === activeId ? "#ff6d5a" : completed.has(e.target) ? "#10b981" : EDGE_COLOR,
-            strokeWidth: e.target === activeId ? 3 : 2,
-          },
-        })),
-      );
+      setNodes((nds) => {
+        let changed = false;
+        const next = nds.map((n) => {
+          const executionStatus =
+            n.id === activeId ? "running" : completed.has(n.id) ? "done" : "idle";
+          if ((n.data as { executionStatus?: string }).executionStatus === executionStatus) {
+            return n;
+          }
+          changed = true;
+          return { ...n, data: { ...n.data, executionStatus } };
+        });
+        return changed ? next : nds;
+      });
+      setEdges((eds) => {
+        let changed = false;
+        const next = eds.map((e) => {
+          const isActive = e.target === activeId;
+          const isDone = completed.has(e.target);
+          const stroke = isActive ? "#ff6d5a" : isDone ? "#10b981" : EDGE_COLOR;
+          const strokeWidth = isActive ? 3 : 2;
+          const animated = isActive || isDone;
+          if (
+            e.animated === animated
+            && e.style?.stroke === stroke
+            && e.style?.strokeWidth === strokeWidth
+          ) {
+            return e;
+          }
+          changed = true;
+          return {
+            ...e,
+            animated,
+            style: { stroke, strokeWidth },
+          };
+        });
+        return changed ? next : eds;
+      });
     },
     [setNodes, setEdges],
   );
@@ -195,9 +254,8 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
 
   const restoreSnapshot = useCallback(
     (snapshot: { nodes: FlowNode[]; edges: FlowEdge[] }) => {
-      setNodes(snapshot.nodes);
-      setEdges(snapshot.edges.map((e) => ({ ...e, ...defaultEdge, selectable: true })) as FlowEdge[]);
-      setSelection({ nodes: [], edges: [] });
+      setNodes(clearNodeSelection(snapshot.nodes));
+      setEdges(snapshot.edges.map((e) => ({ ...e, ...defaultEdge, selectable: true, selected: false })) as FlowEdge[]);
       resetExecutionState();
     },
     [setNodes, setEdges, resetExecutionState],
@@ -250,6 +308,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   const linkNodesToJob = useCallback(
     (job: JobStatus) => {
       const map = job.node_section_map ?? {};
+      const limits = job.reedit_limits ?? {};
       const parentId = job.id.replace(/-re-.*$/, "") || job.id;
       setLastJobId(parentId);
       setNodes((nds) =>
@@ -263,6 +322,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
               linkedJobId: parentId,
               linkedSectionId: sid,
               canReedit: Boolean(sid),
+              reeditLimit: limits[n.id],
             },
           };
         }),
@@ -270,6 +330,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     },
     [setNodes],
   );
+  linkNodesToJobRef.current = linkNodesToJob;
 
   const onJobCompleted = useCallback(
     (j: JobStatus, opts?: { fromReedit?: boolean }) => {
@@ -290,6 +351,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
           setPreviewRevision(j.revision ?? j.result?.revision ?? 1);
           setLastReedit(null);
           setShowExport(true);
+          setPaperCompleted(true);
         }
       } else if (opts?.fromReedit) {
         setReeditProgress(null);
@@ -299,12 +361,19 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   );
 
   const handleReedit = useCallback(
-    async (nodeId: string, jobId: string) => {
+    async (nodeId: string, jobId: string, mode: ReeditMode = "rewrite") => {
       const sectionNode = nodes.find((n) => n.id === nodeId);
       const sectionTitle =
         (sectionNode?.data as { title?: string; label?: string })?.title ||
         (sectionNode?.data as { label?: string })?.label ||
         "section";
+
+      const startMessage =
+        mode === "deai"
+          ? "Removing AI-sounding text…"
+          : mode === "figure"
+            ? "Generating image…"
+            : "Starting section re-edit…";
 
       setShowPanel(true);
       setShowExport(true);
@@ -313,11 +382,13 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
         active: true,
         nodeId,
         sectionTitle,
-        message: "Starting section re-edit…",
+        message: startMessage,
+        mode,
       });
       resetExecutionState();
       try {
-        const reeditJobId = await reeditSection(jobId, nodeId, nodes, edges);
+        const reeditJobId = await reeditSection(jobId, nodeId, nodes, edges, mode);
+        let lastJobFetch = 0;
         subscribeJobEvents(
           reeditJobId,
           (ev) => {
@@ -329,7 +400,11 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
                 ? { ...prev, stage, message }
                 : prev,
             );
-            fetchJob(reeditJobId).then(setJob).catch(() => {});
+            const now = Date.now();
+            if (now - lastJobFetch > 2000) {
+              lastJobFetch = now;
+              fetchJob(reeditJobId).then(setJob).catch(() => {});
+            }
           },
           () => {
             fetchJob(jobId)
@@ -341,9 +416,27 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
           },
         );
       } catch (err) {
-        alert(err instanceof Error ? err.message : "Re-edit failed");
+        const msg = err instanceof Error ? err.message : "Re-edit failed";
+        alert(msg);
         setRunning(false);
         setReeditProgress(null);
+        if (jobId) {
+          fetchJob(jobId)
+            .then((j) => {
+              setJob(j);
+              if (j.reedit_limits) {
+                setNodes((nds) =>
+                  nds.map((n) => {
+                    if (n.type !== "section") return n;
+                    const lim = j.reedit_limits?.[n.id];
+                    if (!lim) return n;
+                    return { ...n, data: { ...n.data, reeditLimit: lim } };
+                  }),
+                );
+              }
+            })
+            .catch(() => {});
+        }
       }
     },
     [nodes, edges, resetExecutionState, handleExecutionEvent, onJobCompleted],
@@ -351,31 +444,100 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
 
   useEffect(() => {
     const handler = (e: Event) => {
-      const { nodeId, jobId } = (e as CustomEvent).detail as { nodeId: string; jobId: string };
-      if (nodeId && jobId) handleReedit(nodeId, jobId);
+      const { nodeId, jobId, mode } = (e as CustomEvent).detail as {
+        nodeId: string;
+        jobId: string;
+        mode?: ReeditMode;
+      };
+      if (nodeId && jobId) handleReedit(nodeId, jobId, mode ?? "rewrite");
     };
     window.addEventListener("paper-reedit", handler);
     return () => window.removeEventListener("paper-reedit", handler);
   }, [handleReedit]);
 
   const applyWorkflow = useCallback(
-    (wfNodes: FlowNode[], wfEdges: FlowEdge[], opts?: { saveHistory?: boolean; clearHistory?: boolean }) => {
+    (wfNodes: FlowNode[], wfEdges: FlowEdge[], opts?: { saveHistory?: boolean; clearHistory?: boolean; force?: boolean }) => {
+      if (paperCompletedRef.current && !opts?.force) {
+        setRunHint("Start a new paper before loading another workflow.");
+        setShowPanel(true);
+        return;
+      }
       if (opts?.saveHistory !== false && nodesRef.current.length > 0) {
         saveHistory();
       }
-      setNodes(wfNodes);
-      setEdges(wfEdges.map((e) => ({ ...e, ...defaultEdge, selectable: true })) as FlowEdge[]);
-      setSelection({ nodes: [], edges: [] });
+      setNodes(layoutTemplateNodes(wfNodes));
+      setEdges(wfEdges.map((e) => ({ ...e, ...defaultEdge, selectable: true, selected: false })) as FlowEdge[]);
       resetExecutionState();
+      if (!opts?.force) {
+        setPaperCompleted(false);
+      }
       if (opts?.clearHistory) history.clear();
     },
     [setNodes, setEdges, resetExecutionState, saveHistory, history],
   );
+  applyWorkflowRef.current = applyWorkflow;
+
+  useEffect(() => {
+    setNodes((nds) =>
+      nds.map((n) =>
+        n.type === "topic"
+          ? { ...n, data: { ...n.data, topicLocked: paperCompleted } }
+          : n,
+      ),
+    );
+  }, [paperCompleted, setNodes]);
+
+  useEffect(() => {
+    if (!job?.reedit_limits) return;
+    const limits = job.reedit_limits;
+    setNodes((nds) =>
+      nds.map((n) => {
+        if (n.type !== "section") return n;
+        const lim = limits[n.id];
+        if (!lim) return n;
+        return { ...n, data: { ...n.data, reeditLimit: lim } };
+      }),
+    );
+  }, [job?.reedit_limits, setNodes]);
+
+  useEffect(() => {
+    if (!paperCompleted) return;
+
+    const tick = window.setInterval(() => {
+      setNodes((nds) => {
+        let changed = false;
+        const next = nds.map((n) => {
+          if (n.type !== "section") return n;
+          const lim = (n.data as {
+            reeditLimit?: { retry_after_seconds?: number; remaining?: number; allowed?: boolean; max?: number; used?: number; cooldown_seconds?: number };
+          }).reeditLimit;
+          if (!lim || (lim.retry_after_seconds ?? 0) <= 0) return n;
+          const nextSec = (lim.retry_after_seconds ?? 0) - 1;
+          changed = true;
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              reeditLimit: {
+                ...lim,
+                retry_after_seconds: nextSec,
+                allowed: nextSec <= 0 && (lim.remaining ?? 0) > 0,
+              },
+            },
+          };
+        });
+        return changed ? next : nds;
+      });
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [paperCompleted, setNodes]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const shareId = params.get("share");
     const openJob = params.get("job");
+
+    let cancelled = false;
 
     const loadInitial = async () => {
       const [tpl, types, settings] = await Promise.all([
@@ -383,41 +545,74 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
         fetchNodeTypes(),
         fetchSettings(),
       ]);
+      if (cancelled) return;
       setPalette(types);
       setAppSettings(settings);
 
       if (shareId) {
         try {
           const shared = await loadSharedWorkflow(shareId);
-          applyWorkflow(shared.nodes as FlowNode[], shared.edges as FlowEdge[], {
+          applyWorkflowRef.current(shared.nodes as FlowNode[], shared.edges as FlowEdge[], {
             saveHistory: false,
             clearHistory: true,
           });
         } catch {
-          applyWorkflow(tpl.nodes as FlowNode[], tpl.edges as FlowEdge[], {
+          applyWorkflowRef.current(tpl.nodes as FlowNode[], tpl.edges as FlowEdge[], {
             saveHistory: false,
             clearHistory: true,
           });
         }
       } else {
-        applyWorkflow(tpl.nodes as FlowNode[], tpl.edges as FlowEdge[], {
+        applyWorkflowRef.current(tpl.nodes as FlowNode[], tpl.edges as FlowEdge[], {
           saveHistory: false,
           clearHistory: true,
         });
       }
+      setCanvasReady(true);
 
       if (openJob) {
         setLastJobId(openJob);
         setShowExport(true);
+        fetchJob(openJob)
+          .then((j) => {
+            if (cancelled) return;
+            setJob(j);
+            if (j.status === "completed") {
+              setPaperCompleted(true);
+              linkNodesToJobRef.current(j);
+            }
+          })
+          .catch(() => {});
       }
     };
 
-    loadInitial();
-  }, [applyWorkflow]);
-
-  const onSelectionChange = useCallback((params: OnSelectionChangeParams) => {
-    setSelection(params);
+    loadInitial().catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  const onSelectionChange = useCallback(
+    (params: OnSelectionChangeParams) => {
+      if (params.nodes.length < 2) {
+        selectionSpreadKey.current = "";
+        return;
+      }
+      const ids = new Set(params.nodes.map((n) => n.id));
+      const key = [...ids].sort().join(",");
+      if (selectionSpreadKey.current === key) return;
+      selectionSpreadKey.current = key;
+      setNodes((nds) => {
+        const next = separateOverlappingSelected(nds, ids);
+        return next === nds ? nds : next;
+      });
+    },
+    [setNodes],
+  );
+
+  const selected = useMemo(() => selectedNodes(nodes), [nodes]);
+  const selectedEdgeList = useMemo(() => edges.filter((e) => e.selected), [edges]);
+  const hasSelection = selected.length > 0 || selectedEdgeList.length > 0;
 
   const onConnect = useCallback(
     (conn: Connection) => {
@@ -491,8 +686,8 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   }, [clearDragHistory]);
 
   const deleteSelected = useCallback(() => {
-    const nodeIds = new Set(selection.nodes.map((n) => n.id));
-    const edgeIds = new Set(selection.edges.map((e) => e.id));
+    const nodeIds = new Set(selected.map((n) => n.id));
+    const edgeIds = new Set(selectedEdgeList.map((e) => e.id));
     if (!nodeIds.size && !edgeIds.size) return;
 
     saveHistory();
@@ -503,16 +698,19 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
           !edgeIds.has(e.id) && !nodeIds.has(e.source) && !nodeIds.has(e.target),
       ),
     );
-    setSelection({ nodes: [], edges: [] });
-  }, [selection, setNodes, setEdges, saveHistory]);
+  }, [selected, selectedEdgeList, setNodes, setEdges, saveHistory]);
+
+  const selectAllNodes = useCallback(() => {
+    setNodes((nds) => nds.map((n) => ({ ...n, selected: true })));
+    setEdges((eds) => eds.map((e) => ({ ...e, selected: false })));
+  }, [setNodes, setEdges]);
 
   const disconnectSelectedEdges = useCallback(() => {
-    if (!selection.edges.length) return;
+    if (!selectedEdgeList.length) return;
     saveHistory();
-    const ids = new Set(selection.edges.map((e) => e.id));
+    const ids = new Set(selectedEdgeList.map((e) => e.id));
     setEdges((eds) => eds.filter((e) => !ids.has(e.id)));
-    setSelection((s) => ({ ...s, edges: [] }));
-  }, [selection.edges, setEdges, saveHistory]);
+  }, [selectedEdgeList, setEdges, saveHistory]);
 
   const onLoadWorkflow = useCallback(
     async (templateId: string) => {
@@ -523,17 +721,27 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   );
 
   const onDuplicateWorkflow = useCallback(() => {
+    if (paperCompleted) {
+      setRunHint("Start a new paper before duplicating the workflow.");
+      setShowPanel(true);
+      return;
+    }
     saveHistory();
-    const dup = duplicateWorkflow(nodes, edges);
+    const dup = duplicateWorkflow(nodes, edges, { x: 80, y: 80 });
     setNodes((nds) => [...nds, ...dup.nodes]);
     setEdges((eds) => [
       ...eds,
       ...dup.edges.map((e) => ({ ...e, ...defaultEdge, selectable: true })) as FlowEdge[],
     ]);
-  }, [nodes, edges, setNodes, setEdges, saveHistory]);
+  }, [nodes, edges, setNodes, setEdges, saveHistory, paperCompleted]);
 
   const onAddNode = useCallback(
     (type: NodeKind) => {
+      if (paperCompleted && type === "topic") {
+        setRunHint("Topic is locked for this paper. Use Start new paper for a different topic.");
+        setShowPanel(true);
+        return;
+      }
       saveHistory();
       const id = newNodeId(type);
       const x = 120 + Math.random() * 400;
@@ -543,7 +751,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
         { id, type, position: { x, y }, data: defaultDataForType(type) },
       ]);
     },
-    [setNodes, saveHistory],
+    [setNodes, saveHistory, paperCompleted],
   );
 
   const onAddSectionPreset = useCallback(
@@ -585,11 +793,16 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
 
   const subscribeToJob = useCallback(
     (jobId: string) => {
+      let lastJobFetch = 0;
       subscribeJobEvents(
         jobId,
         (ev) => {
           handleExecutionEvent(ev);
-          fetchJob(jobId).then(setJob).catch(() => {});
+          const now = Date.now();
+          if (now - lastJobFetch > 2000) {
+            lastJobFetch = now;
+            fetchJob(jobId).then(setJob).catch(() => {});
+          }
         },
         () => fetchJob(jobId).then(onJobCompleted),
       );
@@ -599,6 +812,11 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   );
 
   const onRun = useCallback(async () => {
+    if (paperCompleted) {
+      setRunHint("Paper already generated. Re-edit sections below, or click Start new paper.");
+      setShowPanel(true);
+      return;
+    }
     const topicNode = nodes.find((n) => n.type === "topic");
     const topic = String((topicNode?.data as { topic?: string })?.topic ?? "").trim();
     if (!topic) {
@@ -629,7 +847,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
       setRunning(false);
       resetExecutionState();
     }
-  }, [nodes, edges, notifyEmail, referralCode, resetExecutionState, subscribeToJob, flagTopicValidation, refreshProfile]);
+  }, [nodes, edges, notifyEmail, referralCode, resetExecutionState, subscribeToJob, flagTopicValidation, refreshProfile, paperCompleted]);
 
   const onResume = useCallback(async () => {
     if (!job?.id || !job.can_resume) return;
@@ -656,6 +874,25 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     }
   }, [job, nodes, edges, notifyEmail, applyExecutionState, subscribeToJob]);
 
+  const onNewPaper = useCallback(() => {
+    // Unlock and clear the finished run so the user can enter a new topic.
+    // Keeps the node layout so the same workflow can be reused on a fresh topic.
+    setPaperCompleted(false);
+    setJob(null);
+    setLastJobId(null);
+    setLastReedit(null);
+    setShowExport(false);
+    setRunHint(null);
+    setReeditProgress(null);
+    resetExecutionState();
+    setNodes((nds) =>
+      nds.map((n) =>
+        n.type === "topic" ? { ...n, data: { ...n.data, topic: "" } } : n,
+      ),
+    );
+    setShowPanel(true);
+  }, [resetExecutionState, setNodes]);
+
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       const el = e.target as HTMLElement;
@@ -676,18 +913,24 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && e.key === "a") {
+        e.preventDefault();
+        selectAllNodes();
+        return;
+      }
+
       if (e.key === "Delete" || e.key === "Backspace") {
-        if (selection.nodes.length || selection.edges.length) {
+        if (selected.length || selectedEdgeList.length) {
           e.preventDefault();
           deleteSelected();
         }
       }
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !running) {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !running && !paperCompleted) {
         e.preventDefault();
         onRun();
       }
     },
-    [selection, deleteSelected, running, onRun, handleUndo, handleRedo],
+    [selected, selectedEdgeList, deleteSelected, selectAllNodes, running, onRun, handleUndo, handleRedo, paperCompleted],
   );
 
   const runEstimate = useMemo(() => estimateRun(nodes, appSettings), [nodes, appSettings]);
@@ -702,7 +945,6 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   }, []);
 
   const sectionCount = useMemo(() => nodes.filter((n) => n.type === "section").length, [nodes]);
-  const hasSelection = selection.nodes.length > 0 || selection.edges.length > 0;
   const activeNode = useMemo(
     () => nodes.find((n) => n.id === activeNodeId),
     [nodes, activeNodeId],
@@ -712,15 +954,57 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     (activeNode?.data as { label?: string })?.label ||
     null;
 
+  const handleStudioStep = useCallback(
+    (step: StudioStep) => {
+      setStudioStep(step);
+      if (step === "build") {
+        setSidebarOpen(true);
+        return;
+      }
+      if (step === "run") {
+        setShowPanel(true);
+        setSidebarOpen(false);
+        return;
+      }
+      if (step === "preview") {
+        setShowExport(true);
+        setSidebarOpen(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (running) setStudioStep("run");
+    else if (paperCompleted) setStudioStep("preview");
+  }, [running, paperCompleted]);
+
+  const sidebar = (
+    <Sidebar
+      nodeTypes={palette}
+      onAddNode={onAddNode}
+      onAddSectionPreset={onAddSectionPreset}
+      onLoadWorkflow={onLoadWorkflow}
+      estimateLabel={runEstimate.label}
+      onClose={() => setSidebarOpen(false)}
+    />
+  );
+
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-canvas">
-      <Sidebar
-        nodeTypes={palette}
-        onAddNode={onAddNode}
-        onAddSectionPreset={onAddSectionPreset}
-        onLoadWorkflow={onLoadWorkflow}
-        estimateLabel={runEstimate.label}
-      />
+    <div className="flex h-[100dvh] w-screen overflow-hidden bg-canvas">
+      <div className="hidden shrink-0 lg:flex">{sidebar}</div>
+
+      {sidebarOpen && (
+        <div className="fixed inset-0 z-40 flex lg:hidden">
+          <button
+            type="button"
+            className="absolute inset-0 bg-black/40"
+            aria-label="Close build panel"
+            onClick={() => setSidebarOpen(false)}
+          />
+          <div className="relative z-10 h-full shadow-2xl">{sidebar}</div>
+        </div>
+      )}
 
       <div
         ref={canvasRef}
@@ -728,29 +1012,47 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
         tabIndex={0}
         onKeyDown={onKeyDown}
       >
-        <header className="panel z-10 flex h-14 items-center justify-between border-b px-5 shadow-panel">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-n8n-coral to-orange-400 shadow-sm">
+        <header className="panel z-10 flex min-h-14 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 shadow-panel sm:px-5 lg:flex-nowrap">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              className="rounded-lg border border-gray-200 bg-white p-2 text-gray-600 shadow-sm lg:hidden"
+              aria-label="Open build panel"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-n8n-coral to-orange-400 shadow-sm">
               <Workflow className="h-[18px] w-[18px] text-white" strokeWidth={2.5} />
             </div>
-            <div>
-              <h1 className="text-[15px] font-bold tracking-tight text-gray-800">Paper Flow</h1>
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-bold tracking-tight text-gray-800 sm:text-[15px]">Paper Flow</h1>
               {running && activeLabel ? (
-                <p className="flex items-center gap-1.5 text-[10px] font-semibold text-n8n-coral">
-                  <Loader2 className="h-3 w-3 animate-spin" />
+                <p className="flex items-center gap-1.5 truncate text-[10px] font-semibold text-n8n-coral">
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
                   Running: {activeLabel}
                 </p>
               ) : (
-                <p className="flex items-center gap-1.5 text-[10px] text-gray-400">
-                  <Zap className="h-3 w-3" />
-                  {nodes.length} nodes · {edges.length} connections · {sectionCount} sections
+                <p className="hidden truncate text-[10px] text-gray-400 sm:flex sm:items-center sm:gap-1.5">
+                  <Zap className="h-3 w-3 shrink-0" />
+                  {nodes.length} nodes · {sectionCount} sections
                 </p>
               )}
             </div>
-            <QualityBadge settings={appSettings} />
+            <div className="hidden md:block">
+              <QualityBadge settings={appSettings} />
+            </div>
           </div>
 
-          <div className="flex items-center gap-2">
+            <div className="order-3 flex w-full justify-center lg:order-2 lg:w-auto">
+            <StudioSteps
+              active={studioStep}
+              previewReady={paperCompleted || Boolean(lastJobId)}
+              onChange={handleStudioStep}
+            />
+          </div>
+
+          <div className="order-2 flex shrink-0 items-center gap-1.5 sm:gap-2 lg:order-3">
             {!running && (
               <span
                 className="hidden rounded-lg border border-gray-100 bg-gray-50 px-2.5 py-1 text-[10px] font-medium text-gray-500 lg:inline"
@@ -760,18 +1062,18 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
               </span>
             )}
             {runHint && (
-              <span className="max-w-[200px] truncate rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-semibold text-amber-800">
+              <span className="hidden max-w-[180px] truncate rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800 xl:inline">
                 {runHint}
               </span>
             )}
             {hasSelection && (
-              <div className="flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2 py-1 shadow-sm">
+              <div className="hidden items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2 py-1 shadow-sm md:flex">
                 <span className="px-1 text-[10px] font-medium text-gray-400">
-                  {selection.nodes.length
-                    ? `${selection.nodes.length} node${selection.nodes.length === 1 ? "" : "s"} selected`
-                    : `${selection.edges.length} link${selection.edges.length === 1 ? "" : "s"} selected`}
+                  {selected.length
+                    ? `${selected.length} node${selected.length === 1 ? "" : "s"} selected`
+                    : `${selectedEdgeList.length} link${selectedEdgeList.length === 1 ? "" : "s"} selected`}
                 </span>
-                {selection.edges.length > 0 && (
+                {selectedEdgeList.length > 0 && (
                   <button
                     type="button"
                     onClick={disconnectSelectedEdges}
@@ -791,7 +1093,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
                 </button>
               </div>
             )}
-            <div className="flex items-center gap-0.5 rounded-lg border border-gray-200 bg-white p-0.5 shadow-sm">
+            <div className="hidden items-center gap-0.5 rounded-lg border border-gray-200 bg-white p-0.5 shadow-sm sm:flex">
               <button
                 type="button"
                 title="Undo (Ctrl+Z)"
@@ -811,32 +1113,35 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
                 <Redo2 className="h-3.5 w-3.5" />
               </button>
             </div>
-            <WorkflowSaveLoad
-              nodes={nodes}
-              edges={edges}
-              onDuplicate={onDuplicateWorkflow}
-              onLoad={(n, e) => applyWorkflow(n, e)}
-            />
+            <div className="hidden items-center gap-1.5 xl:flex">
+              <WorkflowSaveLoad
+                nodes={nodes}
+                edges={edges}
+                onDuplicate={onDuplicateWorkflow}
+                onLoad={(n, e) => applyWorkflow(n, e)}
+              />
+            </div>
             <button
               type="button"
               onClick={() => setShowExport(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 shadow-sm transition hover:bg-gray-50"
+              className="hidden items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 shadow-sm transition hover:bg-gray-50 sm:flex"
             >
               <Printer className="h-3.5 w-3.5" />
-              Print papers
+              <span className="hidden md:inline">Preview</span>
             </button>
             <button
               type="button"
               onClick={() => setShowPanel((v) => !v)}
-              className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 shadow-sm transition hover:bg-gray-50"
+              className="hidden rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 shadow-sm transition hover:bg-gray-50 md:inline-flex"
             >
-              {showPanel ? "Hide panel" : "Executions"}
+              {showPanel ? "Hide run" : "Run panel"}
             </button>
             <button
               type="button"
-              disabled={running}
+              disabled={running || paperCompleted || topicEmpty}
               onClick={onRun}
-              className="btn-n8n flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm shadow-sm"
+              className="btn-n8n hidden items-center gap-1.5 rounded-lg px-4 py-2 text-sm shadow-sm disabled:opacity-60 lg:inline-flex"
+              title={paperCompleted ? "Paper complete — re-edit sections or start a new paper" : undefined}
             >
               <Play className="h-3.5 w-3.5" fill="currentColor" />
               {running ? "Executing…" : "Execute"}
@@ -845,7 +1150,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
           </div>
         </header>
 
-        <div className="relative flex-1">
+        <div className="relative min-h-0 flex-1 pb-[4.5rem] lg:pb-0">
           <WelcomeGuide topicEmpty={topicEmpty && !running} onLoadLinear={() => onLoadWorkflow("quality-linear")} />
           <ReactFlow
             nodes={nodes}
@@ -870,14 +1175,17 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
             selectionMode={SelectionMode.Partial}
             panOnDrag={[1, 2]}
             panActivationKeyCode="Space"
-            selectNodesOnDrag
-            fitView
-            fitViewOptions={{ padding: 0.25 }}
-            defaultEdgeOptions={{ ...defaultEdge, selectable: true, focusable: true }}
+            selectNodesOnDrag={false}
+            elevateNodesOnSelect
+            snapToGrid
+            snapGrid={[20, 20]}
+            multiSelectionKeyCode="Shift"
+            defaultEdgeOptions={defaultEdgeOptions}
             connectionLineStyle={{ stroke: EDGE_ACTIVE, strokeWidth: 2 }}
             proOptions={{ hideAttribution: true }}
             deleteKeyCode={null}
           >
+            <FitViewOnce ready={canvasReady} />
             <Background variant={BackgroundVariant.Dots} gap={18} size={1.2} color="#d1d5db" />
             <Controls position="bottom-left" showInteractive={false} />
             <MiniMap
@@ -887,9 +1195,10 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
               nodeColor={minimapNodeColor}
               nodeStrokeWidth={2}
               maskColor="rgba(249, 250, 251, 0.75)"
+              className="!hidden md:!block"
               style={{ width: 150, height: 100, marginBottom: 20, marginRight: 20 }}
             />
-            <Panel position="bottom-center" className="!mb-2">
+            <Panel position="bottom-center" className="!mb-2 hidden sm:block">
               {running && activeLabel ? (
                 <p className="flex items-center justify-center gap-2 rounded-full border border-orange-200 bg-orange-50 px-4 py-1.5 text-[10px] font-semibold text-n8n-coral shadow-sm">
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -897,7 +1206,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
                 </p>
               ) : (
                 <p className="rounded-full border border-gray-200 bg-white/95 px-4 py-1.5 text-[10px] text-gray-500 shadow-sm">
-                  Drag to select · Delete to remove · Ctrl+Z undo · Space+drag to pan · ⌘/Ctrl+Enter to run
+                  Drag to select · ⌘/Ctrl+A select all · Delete to remove · Shift+click multi-select · Space+drag to pan
                 </p>
               )}
             </Panel>
@@ -919,11 +1228,14 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
             referralCode={referralCode}
             onReferralCodeChange={setReferralCode}
             walletBalance={profile?.wallet_balance}
+            isAdmin={isAdmin}
             userEmail={user?.email ?? profile?.email}
             userName={profile?.full_name}
             onWalletRefresh={refreshProfile}
             onRun={onRun}
             onResume={onResume}
+            paperCompleted={paperCompleted}
+            onNewPaper={onNewPaper}
             onClose={() => setShowPanel(false)}
             onOpenExport={() => setShowExport(true)}
           />
@@ -935,12 +1247,38 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
             reeditProgress={reeditProgress}
             lastReedit={lastReedit}
             previewRevision={previewRevision}
-            onReeditSection={(nodeId) => lastJobId && handleReedit(nodeId, lastJobId)}
+            onReeditSection={(nodeId, mode) =>
+              lastJobId && handleReedit(nodeId, lastJobId, mode ?? "rewrite")
+            }
+            onFixComplete={() => {
+              setPreviewRevision((r) => r + 1);
+              if (lastJobId) fetchJob(lastJobId).then(setJob).catch(() => {});
+            }}
             onDismissCompare={() => setLastReedit(null)}
             onClose={() => setShowExport(false)}
           />
         )}
       </div>
+
+      <MobileBottomBar
+        running={running}
+        paperCompleted={paperCompleted}
+        topicEmpty={topicEmpty}
+        showPanel={showPanel}
+        onBuild={() => {
+          setStudioStep("build");
+          setSidebarOpen(true);
+        }}
+        onToggleRun={() => {
+          setStudioStep("run");
+          setShowPanel((v) => !v);
+        }}
+        onExecute={onRun}
+        onPreview={() => {
+          setStudioStep("preview");
+          setShowExport(true);
+        }}
+      />
     </div>
   );
 }

@@ -12,12 +12,51 @@ import razorpay
 from razorpay.errors import BadRequestError, ServerError
 
 from core.config import settings
-from storage.supabase_client import get_supabase, supabase_enabled
-from services.wallet_store import topup_user
+from services.wallet_store import credit_razorpay_topup, razorpay_payment_credited
 
 log = logging.getLogger(__name__)
 
 MIN_AMOUNT_PAISE = 100
+
+
+def razorpay_is_live() -> bool:
+    """True when processing real payments. Key prefix wins over RAZORPAY_MODE."""
+    import os
+
+    key = (settings.razorpay_key_id or "").strip()
+    if key.startswith("rzp_test_"):
+        return False
+    if key.startswith("rzp_live_"):
+        return True
+
+    mode = (os.getenv("RAZORPAY_MODE") or "").strip().lower()
+    if mode in ("live", "production", "prod"):
+        return True
+    if mode in ("test", "sandbox"):
+        return False
+    return False
+
+
+def razorpay_mode_label() -> str:
+    return "live" if razorpay_is_live() else "test"
+
+
+def _assert_live_key_match() -> None:
+    """Log misconfiguration; key prefix in razorpay_is_live() is the source of truth."""
+    key = (settings.razorpay_key_id or "").strip()
+    if not key:
+        return
+    import os
+
+    mode = (os.getenv("RAZORPAY_MODE") or "").strip().lower()
+    if mode in ("live", "production", "prod") and key.startswith("rzp_test_"):
+        log.warning(
+            "RAZORPAY_MODE=live but key is rzp_test_ — running in TEST mode (key prefix wins)."
+        )
+    elif mode in ("test", "sandbox") and key.startswith("rzp_live_"):
+        log.warning(
+            "RAZORPAY_MODE=test but key is rzp_live_ — running in LIVE mode (key prefix wins)."
+        )
 
 
 def razorpay_configured() -> bool:
@@ -39,6 +78,7 @@ def create_wallet_order(user_id: str, amount_inr: float) -> dict[str, Any]:
     if not razorpay_configured():
         raise RuntimeError("Razorpay is not configured")
 
+    _assert_live_key_match()
     amount_paise = inr_to_paise(amount_inr)
     if amount_paise < MIN_AMOUNT_PAISE:
         raise ValueError(f"Minimum top-up is ₹{MIN_AMOUNT_PAISE / 100:.0f}")
@@ -55,7 +95,7 @@ def create_wallet_order(user_id: str, amount_inr: float) -> dict[str, Any]:
         )
     except BadRequestError as exc:
         log.warning("Razorpay create order bad request: %s", exc)
-        raise
+        raise ValueError(str(exc)) from exc
     except ServerError as exc:
         log.error("Razorpay server error: %s", exc)
         raise
@@ -79,23 +119,7 @@ def verify_signature(order_id: str, payment_id: str, signature: str) -> bool:
 
 
 def payment_already_credited(payment_id: str) -> bool:
-    if not supabase_enabled():
-        return False
-    marker = f"razorpay:{payment_id}"
-    try:
-        res = (
-            get_supabase()
-            .table("paper_flow_transactions")
-            .select("id")
-            .eq("txn_type", "topup")
-            .ilike("note", f"%{marker}%")
-            .limit(1)
-            .execute()
-        )
-        return bool(res.data)
-    except Exception as exc:
-        log.warning("payment_already_credited check failed: %s", exc)
-        return False
+    return razorpay_payment_credited(payment_id)
 
 
 def fetch_order(order_id: str) -> dict[str, Any] | None:
@@ -119,14 +143,7 @@ def credit_wallet_from_payment(
     if not verify_signature(order_id, payment_id, signature):
         raise ValueError("Invalid payment signature")
 
-    if payment_already_credited(payment_id):
-        from services.wallet_store import get_balance
-
-        return {
-            "success": True,
-            "already_credited": True,
-            "wallet_balance": get_balance(user_id),
-        }
+    _assert_live_key_match()
 
     order = fetch_order(order_id)
     if not order:
@@ -142,13 +159,16 @@ def credit_wallet_from_payment(
 
     amount_inr = amount_paise / 100
     note = f"Razorpay {payment_id} order {order_id} razorpay:{payment_id}"
-    balance = topup_user(user_id, amount_inr, note)
+    already_before = payment_already_credited(payment_id)
+    balance = credit_razorpay_topup(user_id, payment_id, order_id, amount_inr, note)
     if balance is None:
-        raise RuntimeError("Wallet top-up failed")
+        raise RuntimeError(
+            "Wallet top-up failed — check Supabase service role and wallet RPC."
+        )
 
     return {
         "success": True,
-        "already_credited": False,
+        "already_credited": already_before,
         "wallet_balance": balance,
-        "amount_inr": amount_inr,
+        "amount_inr": None if already_before else amount_inr,
     }

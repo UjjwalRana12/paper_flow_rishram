@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from storage.supabase_client import get_supabase, supabase_enabled
+from core.topics import normalize_topic
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,19 @@ def _clean_json(data: Any) -> Any:
 
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
+
+class TopicConflictError(Exception):
+    """User already has a queued, running, or completed paper for this topic."""
+
+
+def _is_topic_unique_violation(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return (
+        "23505" in str(exc)
+        or "duplicate key" in msg
+        or "paper_flow_jobs_user_topic_active_uidx" in msg
+    )
+
 
 def job_to_row(job: Any) -> dict:
     row = {
@@ -57,6 +71,9 @@ def job_to_row(job: Any) -> dict:
         val = getattr(job, field, None)
         if val:
             row[field] = val
+    topic_val = getattr(job, "topic", None)
+    if topic_val:
+        row["topic_normalized"] = normalize_topic(str(topic_val))
     if getattr(job, "cost_charged", None) is not None:
         row["cost_charged"] = job.cost_charged
     return _clean_json(row)
@@ -68,7 +85,10 @@ def upsert_job(job: Any) -> None:
     try:
         get_supabase().table("paper_flow_jobs").upsert(job_to_row(job)).execute()
     except Exception as exc:
+        if _is_topic_unique_violation(exc):
+            raise TopicConflictError(str(exc)) from exc
         log.warning("Supabase upsert_job failed: %s", exc)
+        raise
 
 
 def fetch_job_row(job_id: str, user_id: str | None = None) -> dict | None:
@@ -114,6 +134,44 @@ def row_to_job_fields(row: dict) -> dict:
         "cost_charged": row.get("cost_charged"),
         "started_at": row.get("started_at"),
     }
+
+
+def find_completed_job_by_topic(user_id: str | None, topic: str) -> dict | None:
+    """First completed paper for this user + normalized topic (duplicate-run guard)."""
+    needle = normalize_topic(topic)
+    if not supabase_enabled() or not needle:
+        return None
+    try:
+        q = (
+            get_supabase()
+            .table("paper_flow_jobs")
+            .select("id, topic, status, user_id, topic_normalized")
+            .eq("status", "completed")
+            .eq("topic_normalized", needle)
+        )
+        if user_id:
+            q = q.eq("user_id", user_id)
+        res = q.order("updated_at", desc=True).limit(1).execute()
+        rows = res.data or []
+        if rows:
+            return rows[0]
+        # Fallback for rows not yet backfilled with topic_normalized
+        q2 = (
+            get_supabase()
+            .table("paper_flow_jobs")
+            .select("id, topic, status, user_id")
+            .eq("status", "completed")
+        )
+        if user_id:
+            q2 = q2.eq("user_id", user_id)
+        res2 = q2.order("updated_at", desc=True).limit(100).execute()
+        for row in res2.data or []:
+            if normalize_topic(str(row.get("topic") or "")) == needle:
+                return row
+        return None
+    except Exception as exc:
+        log.warning("find_completed_job_by_topic failed: %s", exc)
+        raise
 
 
 def list_completed_jobs(user_id: str | None = None) -> list[dict]:

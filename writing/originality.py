@@ -166,6 +166,187 @@ _BANNED_PHRASES = (
     "as noted above",
     "as outlined above",
     "as discussed previously",
+    "fills a gap in the literature",
+    "addresses a gap in the literature",
+    "bridges the gap",
+    "sheds new light",
+    "offers new insights",
+    "provides new insights",
+    "novel contribution",
+    "timely contribution",
+    "compelling case",
+    "compelling argument",
+    "empirical evidence suggests",
+    "the literature reveals",
+    "the literature indicates",
+    "plethora of",
+    "myriad of",
+    "multitude of",
+    "cornerstone of",
+    "bedrock of",
+    "hallmark of",
+    "epitome of",
+    "quintessential",
+    "paramount importance",
+    "utmost importance",
+    "vital importance",
+    "far-reaching implications",
+    "profound implications",
+    "wide-ranging implications",
+    "serves to underscore",
+    "serves to illustrate",
+    "serves to demonstrate",
+    "increasingly recognized",
+    "increasingly apparent",
+    "widely recognized",
+    "widely acknowledged",
+    "has garnered attention",
+    "has attracted attention",
+    "has received considerable attention",
+    "has been extensively studied",
+    "has been widely studied",
+    "has been extensively explored",
+    "warrants further investigation",
+    "warrants further research",
+    "warrants further study",
+    "future research should",
+    "future studies should",
+    "moving forward",
+    "going forward",
+    "to that end",
+    "to this end",
+    "it stands to reason",
+    "one might argue",
+    "one could argue",
+    "it could be argued",
+    "it might be argued",
+    "it has been argued",
+    "it has been suggested",
+    "it has been proposed",
+    "it has been demonstrated",
+    "it has been established",
+    "studies have shown",
+    "research has shown",
+    "evidence has shown",
+    "the aforementioned",
+    "aforementioned",
+    "herein",
+    "heretofore",
+    "hitherto",
+    "including but not limited to",
+    "when all is said and done",
+    "at this juncture",
+    "tapestry",
+    "landscape of",
+    "spectrum of",
+    "fabric of",
+    "intricate relationship",
+    "complex interplay",
+    "dynamic interplay",
+    "delicate balance",
+    "fine balance",
+    "delves into",
+    "embarks on",
+    "embark on",
+    "embarking on",
+    "stands as a testament",
+    "testament to the",
+    "speaks to the",
+    "speaks volumes",
+    "cannot be ignored",
+    "cannot be overlooked",
+    "cannot be denied",
+    "it is no exaggeration",
+    "it is fair to say",
+    "it is safe to say",
+    "it is reasonable to assume",
+    "it is reasonable to conclude",
+    "it is reasonable to expect",
+    "it is not unreasonable",
+    "it is not surprising",
+    "it comes as no surprise",
+    "needless to mention",
+    "without a doubt",
+    "beyond question",
+    "in today's digital",
+    "in today's modern",
+    "in the modern era",
+    "in the digital age",
+    "in an age of",
+    "in a world where",
+    "in a society where",
+    "the ever-growing",
+    "the ever-increasing",
+    "the ever-changing",
+    "rapid pace of",
+    "fast-paced",
+    "fast paced",
+    "breakneck pace",
+    "unprecedented level",
+    "unprecedented levels",
+    "unprecedented scale",
+    "unprecedented degree",
+    "unparalleled",
+    "unequivocal",
+    "indisputable",
+    "incontrovertible",
+    "irrefutable",
+    "undeniable",
+    "undeniably",
+    "invariably",
+    "inherently",
+    "intrinsically",
+    "fundamentally speaking",
+    "at its heart",
+    "at its core",
+    "at the heart of",
+    "at the core of",
+    "boils down to",
+    "comes down to",
+    "amounts to",
+    "serves as",
+    "functions as",
+    "acts as a",
+    "acts as an",
+    "double down on",
+    "level the playing field",
+    "move the needle",
+    "low-hanging fruit",
+    "think outside the box",
+    "par for the course",
+    "at scale",
+    "at its finest",
+    "best of both worlds",
+    "win-win",
+    "game changer",
+    "sea change",
+    "step change",
+    "step-change",
+    "stepping stone",
+    "springboard for",
+    "catalyst for",
+    "catalyst to",
+    "catalyst in",
+    "catalyst of",
+    "linchpin",
+    "touchstone",
+    "watershed moment",
+    "tipping point",
+    "inflection point",
+    "turning point",
+    "crossroads",
+    "fork in the road",
+    "slippery slope",
+    "perfect storm",
+    "storm of",
+    "wave of",
+    "tsunami of",
+    "flood of",
+    "surge in",
+    "surge of",
+    "explosion of",
+    "proliferation of",
+    "proliferation in",
 )
 
 # Transition openers that AI text overuses — checked separately for density.
@@ -279,10 +460,119 @@ def check_source_overlap(text: str, sources: list[Work]) -> list[str]:
         return []
     draft = _normalize(text)
     hits: list[str] = []
-    for gram in source_title_ngrams(sources):
+    n = _ngram_size()
+    for gram in source_title_ngrams(sources, n=n):
         if gram in draft:
             hits.append(f'lifted phrase from literature: "{gram}"')
-    return hits[:8]
+    # Longer runs from titles (4+ content words) catch paraphrase-too-close cases.
+    if _is_strict():
+        for w in sources:
+            title_words = re.findall(r"[a-z]{3,}", _normalize(w.title))
+            for run_len in (5, 4):
+                if len(title_words) < run_len:
+                    continue
+                for i in range(len(title_words) - run_len + 1):
+                    run = " ".join(title_words[i : i + run_len])
+                    if run in draft and len(run) >= 18:
+                        hits.append(f'title wording too close: "{run}"')
+                        break
+                if hits:
+                    break
+    return hits[:10]
+
+
+def check_citation_window_overlap(text: str, sources: list[Work]) -> list[str]:
+    """Flag prose adjacent to in-text citations that mirrors source titles."""
+    if not sources:
+        return []
+    ngrams = source_title_ngrams(sources)
+    if not ngrams:
+        return []
+    hits: list[str] = []
+    for match in re.finditer(r"\([^)]{3,80}\)", text):
+        start = max(0, match.start() - 120)
+        end = min(len(text), match.end() + 120)
+        window = _normalize(text[start:end])
+        for gram in ngrams:
+            if gram in window:
+                hits.append(f'near-citation overlap with source: "{gram}"')
+                break
+        if len(hits) >= 4:
+            break
+    return hits
+
+
+def check_intra_section_duplicates(text: str) -> list[str]:
+    """Same distinctive phrase repeated within one section."""
+    grams = list(significant_ngrams_local(text))
+    if len(grams) < 12:
+        return []
+    dupes: list[str] = []
+    low = text.lower()
+    for gram in set(grams):
+        if low.count(gram) >= 2 and len(gram) >= 22:
+            dupes.append(gram)
+    if dupes:
+        return [f'repeated block within section: "{dupes[0][:48]}…"']
+    return []
+
+
+def significant_ngrams_local(text: str, n: int = 5) -> set[str]:
+    words = re.findall(r"[a-z]{4,}", text.lower())
+    if len(words) < n:
+        return set()
+    stop = {
+        "of the", "in the", "and the", "to the", "for the", "on the",
+        "with the", "from the", "that the", "this the",
+    }
+    n_eff = 4 if _is_strict() and n >= 5 else n
+    grams = {" ".join(words[i : i + n_eff]) for i in range(len(words) - n_eff + 1)}
+    return {g for g in grams if g not in stop and len(g) > 20}
+
+
+_LATINATE = (
+    "demonstrate", "demonstrates", "demonstrated", "facilitate", "facilitates",
+    "utilize", "utilizes", "utilized", "utilise", "utilises", "utilised",
+    "implement", "implements", "implemented", "establish", "establishes",
+    "established", "indicate", "indicates", "indicated", "significant",
+    "comprehensive", "fundamental", "substantial", "methodology", "framework",
+    "paradigm", "leverage", "leveraged", "leveraging", "optimize", "optimise",
+    "enhance", "enhances", "enhanced", "underscore", "underscores",
+    "highlight", "highlights", "highlighted", "illustrate", "illustrates",
+    "investigate", "investigates", "investigated", "examine", "examines",
+    "examined", "evaluate", "evaluates", "evaluated", "analyze", "analyse",
+    "analyzes", "analyses", "analyzed", "analysed",
+)
+
+
+def check_latinate_density(text: str) -> list[str]:
+    words = re.findall(r"[a-z]+", text.lower())
+    if len(words) < 100:
+        return []
+    count = sum(1 for w in words if w in _LATINATE)
+    ratio = count / len(words)
+    limit = 0.055 if _is_strict() else 0.07
+    if ratio > limit:
+        return [f"Latinate/template verb density too high ({ratio:.1%}) — use plainer wording"]
+    return []
+
+
+def _is_strict() -> bool:
+    try:
+        from core.config import settings
+        return settings.turnitin_strict
+    except Exception:
+        return True
+
+
+def failing_section_ids(issues: list[str]) -> set[str]:
+    """Parse `[section_id] …` prefixes from audit_full_paper issues."""
+    out: set[str] = set()
+    for issue in issues:
+        m = re.match(r"\[([^\]]+)\]", issue)
+        if m:
+            out.add(m.group(1))
+    return out
 
 
 def check_repetitive_openers(text: str) -> list[str]:
@@ -323,7 +613,8 @@ def check_uniform_sentences(text: str) -> list[str]:
     mean = sum(counts) / len(counts)
     variance = sum((c - mean) ** 2 for c in counts) / len(counts)
     std = variance ** 0.5
-    if std < 4.5:
+    floor = 5.5 if _is_strict() else 4.5
+    if std < floor:
         return [f"sentence length too uniform (std {std:.1f}) — vary rhythm for AI detectors"]
     return []
 
@@ -341,7 +632,8 @@ def check_transition_density(text: str) -> list[str]:
                 hits += 1
                 break
     ratio = hits / len(sentences)
-    if ratio > 0.22:
+    limit = 0.18 if _is_strict() else 0.22
+    if ratio > limit:
         return [f"too many transition-word openers ({hits}/{len(sentences)}) — reads AI-generated"]
     return []
 
@@ -373,8 +665,11 @@ def audit_section(
     issues: list[str] = []
     issues.extend(f'template phrase: "{p}"' for p in check_banned_phrases(text))
     issues.extend(check_source_overlap(text, sources))
+    issues.extend(check_citation_window_overlap(text, sources))
     issues.extend(check_repetitive_openers(text))
     issues.extend(check_overused_words(text))
+    issues.extend(check_intra_section_duplicates(text))
+    issues.extend(check_latinate_density(text))
     issues.extend(check_ai_patterns(text))
     if phrase_registry:
         issues.extend(check_internal_reuse(text, phrase_registry))

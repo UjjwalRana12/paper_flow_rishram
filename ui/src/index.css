@@ -221,3 +221,22 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #9ca3af;
 }
+
+/* ── Mobile shell ── */
+.mobile-bottom-bar {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.mobile-bar-btn {
+  @apply flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[10px] font-semibold text-gray-600 transition active:bg-gray-100;
+}
+
+.run-panel {
+  @apply border-gray-200 bg-white;
+}
+
+@media (max-width: 639px) {
+  .react-flow__controls {
+    margin-bottom: 4.5rem !important;
+  }
+}

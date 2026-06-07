@@ -124,6 +124,7 @@ class BaseSectionAgent(ABC):
             f"Your previous draft of the {self.section_title} section:\n"
             f'"""\n{draft}\n"""\n\n'
             f"A reviewer asked for these changes:\n{feedback}\n\n"
+            f"{ORIGINALITY_WRITING_RULES}\n\n"
             "Produce an improved version that addresses every point while "
             "keeping what already works. Stay consistent with the other "
             "sections. Rephrase any wording that could fail Turnitin or AI "

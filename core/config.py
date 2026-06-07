@@ -35,6 +35,7 @@ class Settings:
     model: str
     writer_model: str
     judge_model: str | None
+    humanize_model: str | None
     temperature: float
     revision_rounds: int
     max_sources: int
@@ -43,6 +44,7 @@ class Settings:
     image_model: str
     enable_originality_polish: bool
     originality_rounds: int
+    originality_cert_rounds: int
     turnitin_strict: bool
     # Performance / cost optimisations (quality preserved via deterministic guards).
     fast_review: bool
@@ -77,6 +79,10 @@ class Settings:
     razorpay_key_id: str | None
     razorpay_key_secret: str | None
     razorpay_default_topup_inr: float
+    reedit_cooldown_seconds: int
+    reedit_max_per_section: int
+    reedit_window_seconds: int
+    max_concurrent_runs: int
 
     @property
     def use_openrouter(self) -> bool:
@@ -109,6 +115,7 @@ settings = Settings(
         os.getenv("RESEARCH_MODEL", "anthropic/claude-sonnet-4.5"),
     ),
     judge_model=os.getenv("JUDGE_MODEL") or None,
+    humanize_model=os.getenv("HUMANIZE_MODEL") or None,
     temperature=float(os.getenv("RESEARCH_TEMPERATURE", "0.45")),
     revision_rounds=int(_quality_default("REVISION_ROUNDS", "4", "2")),
     max_sources=int(_quality_default("MAX_SOURCES", "14", "10")),
@@ -118,6 +125,7 @@ settings = Settings(
     enable_originality_polish=os.getenv("ENABLE_ORIGINALITY_POLISH", "true").lower()
     in ("1", "true", "yes"),
     originality_rounds=int(_quality_default("ORIGINALITY_ROUNDS", "3", "2")),
+    originality_cert_rounds=int(_quality_default("ORIGINALITY_CERT_ROUNDS", "2", "1")),
     turnitin_strict=os.getenv("TURNITIN_STRICT", "true").lower() in ("1", "true", "yes"),
     quality_mode=os.getenv("QUALITY_MODE", "true").lower() in ("1", "true", "yes"),
     fast_review=(
@@ -151,7 +159,7 @@ settings = Settings(
     supabase_service_key=_service_key,
     supabase_anon_key=_anon_key,
     auth_required=os.getenv("AUTH_REQUIRED", "true").lower() in ("1", "true", "yes"),
-    paper_cost_inr=float(os.getenv("PAPER_COST_INR", "1")),
+    paper_cost_inr=float(os.getenv("PAPER_COST_INR", "1500")),
     admin_emails=frozenset(
         e.strip().lower()
         for e in (os.getenv("ADMIN_EMAILS") or "").split(",")
@@ -167,4 +175,8 @@ settings = Settings(
     razorpay_key_id=os.getenv("RAZORPAY_KEY_ID") or os.getenv("VITE_RAZORPAY_KEY_ID") or None,
     razorpay_key_secret=os.getenv("RAZORPAY_KEY_SECRET") or None,
     razorpay_default_topup_inr=float(os.getenv("RAZORPAY_DEFAULT_TOPUP_INR", "1")),
+    reedit_cooldown_seconds=int(os.getenv("REEDIT_COOLDOWN_SECONDS", "300")),
+    reedit_max_per_section=int(os.getenv("REEDIT_MAX_PER_SECTION", "6")),
+    reedit_window_seconds=int(os.getenv("REEDIT_WINDOW_SECONDS", "86400")),
+    max_concurrent_runs=int(os.getenv("MAX_CONCURRENT_RUNS", "5")),
 )

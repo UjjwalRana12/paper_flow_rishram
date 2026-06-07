@@ -35,3 +35,9 @@ begin
   return new_bal;
 end;
 $$;
+
+-- Lock down: only the server (service_role) may move money. The anon key is
+-- shipped to the browser, so a public EXECUTE grant on a SECURITY DEFINER
+-- function would let anyone credit any wallet.
+revoke execute on function paper_flow_adjust_wallet(uuid, numeric, text, text, text, text) from public, anon, authenticated;
+grant  execute on function paper_flow_adjust_wallet(uuid, numeric, text, text, text, text) to service_role;

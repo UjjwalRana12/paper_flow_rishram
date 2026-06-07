@@ -40,7 +40,7 @@ function loadCheckoutScript(): Promise<void> {
 interface WalletTopUpProps {
   userEmail?: string | null;
   userName?: string | null;
-  /** INR amount to charge (min ₹1). Defaults to server test top-up. */
+  /** INR amount to charge (min ₹1). Defaults to server top-up setting. */
   amountInr?: number;
   compact?: boolean;
   label?: string;
@@ -150,7 +150,9 @@ export default function WalletTopUp({
       {error && <p className="text-[9px] text-red-500">{error}</p>}
       {!compact && (
         <p className="text-[9px] text-gray-400">
-          Test mode — minimum ₹1 via Razorpay test cards
+          {settings.razorpay_live
+            ? "Secure payment via Razorpay — real charges apply"
+            : "Test mode — use Razorpay test cards only"}
         </p>
       )}
     </div>

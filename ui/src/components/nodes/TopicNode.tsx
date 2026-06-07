@@ -69,14 +69,21 @@ function TopicNode({ id, data, selected }: NodeProps) {
           Research topic
         </label>
         <textarea
-          className="nodrag nopan nowheel node-textarea font-medium"
+          className="nodrag nopan nowheel node-textarea font-medium disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-600"
           placeholder="Type your research topic…"
           value={d.topic ?? ""}
           onChange={(e) => patch({ topic: e.target.value })}
           onKeyDown={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           rows={3}
+          disabled={Boolean(d.topicLocked)}
+          readOnly={Boolean(d.topicLocked)}
         />
+        {d.topicLocked ? (
+          <p className="text-[9px] font-medium text-indigo-600">
+            Topic locked — re-edit section nodes or click Start new paper.
+          </p>
+        ) : null}
       </div>
 
       <div className="space-y-2 rounded-lg border border-indigo-100 bg-indigo-50/40 p-2.5">

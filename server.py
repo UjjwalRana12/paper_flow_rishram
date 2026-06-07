@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import pathlib
 import threading
@@ -20,23 +21,30 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from pipeline.flow_runner import default_flow_template
+from pipeline.flow_validation import extract_topic, merge_reedit_section_node, validate_flow_for_run
 from export.paper_catalog import list_printable_papers
 from export.paper_templates import get_print_template, list_print_templates
 from pipeline.runner import persist_job_state, run_flow_pipeline, update_paper_files
+from pipeline.fix_flagged import fix_flagged_sections
 from pipeline.reedit_runner import _find_section_id, reedit_section
 from export.render import render_preview_html, save_pdf
 from storage.state_storage import load_paper_state, save_paper_state
+from writing.audit_report import build_paper_audit_report
 from services.auth import AuthUser, require_admin, require_user, resolve_scoped_user
 from services.auth_store import signin_direct, signup_direct
 from services.short_tokens import issue_short_token
 from services.admin_store import is_admin_user, list_all_papers, list_users
 from services.billing import (
-    PAPER_COST,
     charge_for_paper,
     check_can_run,
     finalize_referral,
     pricing_info,
     refund_for_paper,
+)
+from services.pricing_settings_store import (
+    get_pricing_settings,
+    get_razorpay_default_topup_inr,
+    update_pricing_settings,
 )
 from services.referral_settings_store import get_referral_settings, update_referral_settings
 from services.referrals_store import (
@@ -48,21 +56,42 @@ from services.referrals_store import (
 )
 from services.wallet_store import topup_user
 from services import razorpay_service
+from services.reedit_rate_limit import (
+    check_reedit_allowed,
+    limits_for_job,
+    record_reedit,
+    section_lock,
+    unrecord_reedit,
+)
+from services.run_limits import (
+    active_run_limit_reached,
+    claim_local_topic,
+    release_local_topic,
+)
 from core.config import settings
 from core.paths import ROOT
+from core.topics import normalize_topic
 from services.notifications import notify_job_finished
 from services.profiles_store import ensure_profile, get_profile, increment_paper_usage, update_onboarding
 from storage.supabase_client import supabase_enabled
-from storage.supabase_store import fetch_job_row, row_to_job_fields, upsert_job
+from storage.supabase_store import (
+    TopicConflictError,
+    fetch_job_row,
+    find_completed_job_by_topic,
+    row_to_job_fields,
+    upsert_job,
+)
 from storage.workflow_share import create_share_token, load_share_token
 from storage.workflow_storage import list_saved_workflows, load_workflow, save_workflow
 from storage.workflow_templates import get_workflow_template, list_workflow_templates
 
 UI_DIST = ROOT / "ui" / "dist"
+log = logging.getLogger(__name__)
 
 # In-memory job cache — durable state lives in Supabase + checkpoint files.
 JOB_CACHE_MAX = int(os.getenv("JOB_CACHE_MAX", "256"))
 JOB_CACHE_TTL_SECONDS = int(os.getenv("JOB_CACHE_TTL_SECONDS", "7200"))
+_ACTIVE_JOB_STATUSES = frozenset({"queued", "running"})
 
 
 @dataclass
@@ -99,32 +128,67 @@ _job_access: dict[str, float] = {}
 jobs_lock = threading.Lock()
 
 
+def _is_pinned_job(job: Job) -> bool:
+    return job.status in _ACTIVE_JOB_STATUSES
+
+
+def _touch_job_access(job_id: str) -> None:
+    if job_id in jobs:
+        jobs.move_to_end(job_id)
+    _job_access[job_id] = time.time()
+
+
 def _evict_job_cache_unlocked() -> None:
     now = time.time()
     for job_id in list(_job_access):
+        job = jobs.get(job_id)
+        if job and _is_pinned_job(job):
+            continue
         if now - _job_access[job_id] > JOB_CACHE_TTL_SECONDS:
             jobs.pop(job_id, None)
             _job_access.pop(job_id, None)
     while len(jobs) > JOB_CACHE_MAX:
-        evicted_id, _ = jobs.popitem(last=False)
-        _job_access.pop(evicted_id, None)
+        evicted = False
+        for job_id in list(jobs.keys()):
+            job = jobs[job_id]
+            if _is_pinned_job(job):
+                continue
+            jobs.pop(job_id, None)
+            _job_access.pop(job_id, None)
+            evicted = True
+            break
+        if not evicted:
+            break
+
+
+def _put_job_unlocked(job: Job) -> None:
+    if job.id in jobs:
+        jobs.move_to_end(job.id)
+    jobs[job.id] = job
+    _touch_job_access(job.id)
+    _evict_job_cache_unlocked()
 
 
 def _put_job(job: Job) -> None:
     with jobs_lock:
-        if job.id in jobs:
-            jobs.move_to_end(job.id)
-        jobs[job.id] = job
-        _job_access[job.id] = time.time()
-        _evict_job_cache_unlocked()
+        _put_job_unlocked(job)
 
 
 def _persist_job(job: Job) -> None:
-    """Write job snapshot to Supabase (non-blocking for caller)."""
-    try:
-        upsert_job(job)
-    except Exception:
-        pass
+    """Write job snapshot to Supabase; logs failures instead of swallowing them."""
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            upsert_job(job)
+            return
+        except TopicConflictError:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(0.2)
+    if last_exc:
+        log.error("persist_job failed for %s after retry: %s", job.id, last_exc)
 
 
 def _job_from_row(row: dict) -> Job:
@@ -134,8 +198,34 @@ def _job_from_row(row: dict) -> Job:
 def _assert_job_access(job: Job, user: AuthUser) -> None:
     if not settings.auth_required:
         return
-    if job.user_id and job.user_id != user.id:
+    if user.id == "local-dev":
+        return
+    if not job.user_id or job.user_id != user.id:
         raise HTTPException(403, "You do not have access to this run.")
+
+
+def _lookup_job(job_id: str) -> Job | None:
+    """Find a job by id or md stem — no user filter (call _assert_job_access after)."""
+    with jobs_lock:
+        if job_id in jobs:
+            jobs.move_to_end(job_id)
+            _touch_job_access(job_id)
+            return jobs[job_id]
+        for job in jobs.values():
+            if job.id == job_id:
+                jobs.move_to_end(job.id)
+                _touch_job_access(job.id)
+                return job
+            if job.md_path and pathlib.Path(job.md_path).stem == job_id:
+                jobs.move_to_end(job.id)
+                _touch_job_access(job.id)
+                return job
+    row = fetch_job_row(job_id, None)
+    if not row:
+        return None
+    job = _job_from_row(row)
+    _put_job(job)
+    return job
 
 
 def _get_job(job_id: str, user: AuthUser | None = None) -> Job | None:
@@ -145,8 +235,7 @@ def _get_job(job_id: str, user: AuthUser | None = None) -> Job | None:
             job = jobs[job_id]
             if uid and job.user_id and job.user_id != uid:
                 return None
-            jobs.move_to_end(job_id)
-            _job_access[job_id] = time.time()
+            _touch_job_access(job_id)
             return job
     row = fetch_job_row(job_id, uid)
     if not row:
@@ -164,13 +253,26 @@ class FlowRunRequest(BaseModel):
 
 
 def _extract_topic(nodes: list[dict]) -> str:
-    for n in nodes:
-        if n.get("type") == "topic":
-            data = n.get("data") or {}
-            t = str(data.get("topic") or data.get("label") or "").strip()
-            if t:
-                return t
-    return "Untitled research paper"
+    return extract_topic(nodes)
+
+
+def _reedit_section_node_ids(job: Job) -> list[str]:
+    ids: list[str] = []
+    for n in job.flow_nodes or []:
+        if n.get("type") == "section" and n.get("id"):
+            ids.append(str(n["id"]))
+    if not ids and job.node_section_map:
+        ids = list(job.node_section_map.keys())
+    return ids
+
+
+def _load_reedit_limits(job_id: str, job: Job) -> dict[str, dict]:
+    try:
+        _, meta = load_paper_state(job_id)
+        usage = meta.get("reedit_usage") or {}
+    except FileNotFoundError:
+        usage = {}
+    return limits_for_job(usage, _reedit_section_node_ids(job))
 
 
 class ShortTokenRequest(BaseModel):
@@ -202,6 +304,12 @@ class ReferralSettingsRequest(BaseModel):
     referrer_bonus_inr: float | None = None
     voucher_discount_percent: int | None = None
     voucher_discount_amount: float | None = None
+
+
+class PricingSettingsRequest(BaseModel):
+    list_price_inr: float | None = None
+    sale_price_inr: float | None = None
+    razorpay_default_topup_inr: float | None = None
 
 
 class TopupRequest(BaseModel):
@@ -245,6 +353,10 @@ class ReeditRequest(BaseModel):
     node_id: str
     nodes: list[dict]
     edges: list[dict]
+    mode: str = "rewrite"  # rewrite | deai | figure
+
+
+_REEDIT_MODES = frozenset({"rewrite", "deai", "figure"})
 
 
 class EmailAuthRequest(BaseModel):
@@ -291,12 +403,17 @@ app.add_middleware(
 @app.get("/api/health")
 def health() -> dict:
     from storage.supabase_client import has_service_role
+    from services.wallet_store import razorpay_topup_rpc_ready
 
     return {
         "ok": True,
         "database": "supabase" if supabase_enabled() else "local_files",
         "auth_required": settings.auth_required,
         "service_role_configured": has_service_role(),
+        "max_concurrent_runs": settings.max_concurrent_runs,
+        "razorpay_configured": razorpay_service.razorpay_configured(),
+        "razorpay_mode": razorpay_service.razorpay_mode_label(),
+        "razorpay_idempotency_rpc": razorpay_topup_rpc_ready(),
     }
 
 
@@ -428,6 +545,25 @@ def admin_update_referral_settings(
     return {"settings": updated}
 
 
+@app.get("/api/admin/pricing-settings")
+def admin_get_pricing_settings(_admin: AuthUser = Depends(require_admin)) -> dict:
+    return {"settings": get_pricing_settings()}
+
+
+@app.put("/api/admin/pricing-settings")
+def admin_update_pricing_settings(
+    req: PricingSettingsRequest,
+    _admin: AuthUser = Depends(require_admin),
+) -> dict:
+    try:
+        updated = update_pricing_settings(req.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not updated:
+        raise HTTPException(500, "Could not save pricing settings.")
+    return {"settings": updated}
+
+
 @app.get("/api/admin/referral-events")
 def admin_referral_events(_admin: AuthUser = Depends(require_admin)) -> dict:
     return {"events": list_referral_events()}
@@ -474,7 +610,9 @@ def admin_topup(req: TopupRequest, _admin: AuthUser = Depends(require_admin)) ->
 def create_razorpay_order(req: CreateOrderRequest, user: AuthUser = Depends(require_user)) -> dict:
     if not razorpay_service.razorpay_configured():
         raise HTTPException(503, "Payments are not configured.")
-    amount_inr = req.amount_inr if req.amount_inr is not None else settings.razorpay_default_topup_inr
+    amount_inr = req.amount_inr if req.amount_inr is not None else get_razorpay_default_topup_inr()
+    if amount_inr is not None and amount_inr < 1:
+        raise HTTPException(400, "Minimum top-up is ₹1.")
     try:
         return razorpay_service.create_wallet_order(user.id, amount_inr)
     except ValueError as exc:
@@ -511,10 +649,12 @@ def verify_razorpay_payment(req: VerifyPaymentRequest, user: AuthUser = Depends(
 @app.get("/api/settings")
 def app_settings() -> dict:
     """Quality-mode settings exposed for the UI (estimates, badges)."""
+    pricing = get_pricing_settings()
     return {
         "quality_mode": settings.quality_mode,
         "revision_rounds": settings.revision_rounds,
         "originality_rounds": settings.originality_rounds,
+        "originality_cert_rounds": settings.originality_cert_rounds,
         "max_sources": settings.max_sources,
         "enable_images": settings.enable_images,
         "turnitin_strict": settings.turnitin_strict,
@@ -522,10 +662,17 @@ def app_settings() -> dict:
         "app_base_url": settings.app_base_url,
         "supabase_enabled": supabase_enabled(),
         "auth_required": settings.auth_required,
-        "paper_cost_inr": PAPER_COST,
+        "list_price_inr": pricing["list_price_inr"],
+        "paper_cost_inr": pricing["sale_price_inr"],
+        "sale_price_inr": pricing["sale_price_inr"],
         "razorpay_enabled": razorpay_service.razorpay_configured(),
+        "razorpay_mode": razorpay_service.razorpay_mode_label(),
+        "razorpay_live": razorpay_service.razorpay_is_live(),
         "razorpay_key_id": settings.razorpay_key_id if razorpay_service.razorpay_configured() else None,
-        "razorpay_default_topup_inr": settings.razorpay_default_topup_inr,
+        "razorpay_default_topup_inr": pricing["razorpay_default_topup_inr"],
+        "reedit_cooldown_seconds": settings.reedit_cooldown_seconds,
+        "reedit_max_per_section": settings.reedit_max_per_section,
+        "reedit_window_seconds": settings.reedit_window_seconds,
     }
 
 
@@ -591,21 +738,24 @@ def load_share_endpoint(share_id: str) -> dict:
 
 def _resolve_paper(paper_id: str, user: AuthUser | None = None) -> tuple[pathlib.Path, Job | None]:
     """Find markdown path by job id or output file stem."""
-    db_job = _get_job(paper_id, user)
-    if db_job and db_job.md_path:
-        return pathlib.Path(db_job.md_path), db_job
+    job = _lookup_job(paper_id)
+    if job and job.md_path:
+        path = pathlib.Path(job.md_path)
+        if path.exists():
+            return path, job
 
-    with jobs_lock:
-        for job in jobs.values():
-            if job.id == paper_id and job.md_path:
-                return pathlib.Path(job.md_path), job
-        for job in jobs.values():
-            if job.md_path and pathlib.Path(job.md_path).stem == paper_id:
-                return pathlib.Path(job.md_path), job
     md = ROOT / "output" / f"{paper_id}.md"
     if md.exists():
+        if job:
+            return md, job
+        if settings.auth_required and user and user.id != "local-dev":
+            raise HTTPException(403, "You do not have access to this paper.")
         return md, None
     for candidate in (ROOT / "output").glob(f"*{paper_id}*.md"):
+        if job:
+            return candidate, job
+        if settings.auth_required and user and user.id != "local-dev":
+            raise HTTPException(403, "You do not have access to this paper.")
         return candidate, None
     raise HTTPException(404, "Paper not found")
 
@@ -616,7 +766,7 @@ def list_papers(user: AuthUser = Depends(require_user)) -> list[dict]:
     with jobs_lock:
         user_jobs = {
             k: v for k, v in jobs.items()
-            if not uid or not v.user_id or v.user_id == uid
+            if not uid or (v.user_id and v.user_id == uid)
         }
         return list_printable_papers(user_jobs, uid)
 
@@ -625,6 +775,7 @@ def list_papers(user: AuthUser = Depends(require_user)) -> list[dict]:
 def preview_paper(
     paper_id: str,
     template: str = "classic",
+    highlights: bool = False,
     st: str | None = None,
     creds: HTTPAuthorizationCredentials | None = Depends(_scoped_bearer),
 ):
@@ -636,8 +787,24 @@ def preview_paper(
     md_path, job = _resolve_paper(paper_id, user)
     if job:
         _assert_job_access(job, user)
+    elif settings.auth_required and user.id != "local-dev":
+        raise HTTPException(403, "You do not have access to this paper.")
     text = md_path.read_text(encoding="utf-8")
-    return HTMLResponse(render_preview_html(text, template))
+    moderate: list[str] | None = None
+    severe: list[str] | None = None
+    if highlights and job:
+        try:
+            state = _load_audit_state(job.id, job)
+            report = build_paper_audit_report(state)
+            moderate = report.highlights
+            severe = report.severe_highlights
+        except HTTPException:
+            pass
+    return HTMLResponse(
+        render_preview_html(
+            text, template, audit_highlights=moderate, audit_severe=severe,
+        )
+    )
 
 
 @app.post("/api/papers/{paper_id}/export")
@@ -645,6 +812,8 @@ def export_paper(paper_id: str, req: ExportRequest, user: AuthUser = Depends(req
     md_path, job = _resolve_paper(paper_id, user)
     if job:
         _assert_job_access(job, user)
+    elif settings.auth_required and user.id != "local-dev":
+        raise HTTPException(403, "You do not have access to this paper.")
     paper = md_path.read_text(encoding="utf-8")
     pdf_path = md_path.with_name(f"{md_path.stem}-{req.template_id}.pdf")
     save_pdf(paper, pdf_path, template_id=req.template_id)
@@ -676,6 +845,8 @@ def download_paper(
     md_path, job = _resolve_paper(paper_id, user)
     if job:
         _assert_job_access(job, user)
+    elif settings.auth_required and user.id != "local-dev":
+        raise HTTPException(403, "You do not have access to this paper.")
     if fmt == "pdf":
         if template:
             path = md_path.with_name(f"{md_path.stem}-{template}.pdf")
@@ -706,10 +877,37 @@ def node_types() -> list[dict]:
     ]
 
 
+def _has_completed_paper_for_topic(user_id: str | None, topic: str) -> bool:
+    """True if this user already has a completed paper for the topic (normalized)."""
+    needle = normalize_topic(topic)
+    if not needle:
+        return False
+    with jobs_lock:
+        for job in jobs.values():
+            if (
+                job.status == "completed"
+                and normalize_topic(job.topic or "") == needle
+                and (not user_id or job.user_id == user_id)
+            ):
+                return True
+    if not supabase_enabled():
+        return False
+    try:
+        return find_completed_job_by_topic(user_id, topic) is not None
+    except Exception:
+        # Fail closed when we cannot verify duplicate eligibility.
+        raise HTTPException(
+            503,
+            "Could not verify whether this topic was already used. Try again shortly.",
+        )
+
+
 @app.post("/api/run", response_model=JobResponse)
 def start_run(req: FlowRunRequest, user: AuthUser = Depends(require_user)) -> JobResponse:
-    if not req.nodes:
-        raise HTTPException(400, "Add at least one node to the canvas.")
+    try:
+        topic = validate_flow_for_run(req.nodes, req.edges)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
     profile = (
         get_profile(user.id, user_jwt=user.access_token)
@@ -717,16 +915,26 @@ def start_run(req: FlowRunRequest, user: AuthUser = Depends(require_user)) -> Jo
         else None
     )
     ref_code = normalize_code(req.referral_code)
-    topic = _extract_topic(req.nodes)
-    if profile:
-        if not profile.get("onboarding_complete"):
-            raise HTTPException(403, "Complete onboarding before running papers.")
-        if err := check_can_run(profile, ref_code):
-            raise HTTPException(402, err)
+    is_admin = bool(profile) and is_admin_user(profile, user.email)
+
+    if user.id != "local-dev":
+        if settings.auth_required and not profile:
+            raise HTTPException(403, "Could not load your profile.")
+        if profile:
+            if not profile.get("onboarding_complete"):
+                raise HTTPException(403, "Complete onboarding before running papers.")
+            if not is_admin and _has_completed_paper_for_topic(user.id, topic):
+                raise HTTPException(
+                    409,
+                    "You already generated a paper for this topic. Re-edit its sections, "
+                    "or click “Start new paper” and enter a different topic.",
+                )
+            if err := check_can_run(profile, ref_code, email=user.email):
+                raise HTTPException(402, err)
 
     job_id = uuid.uuid4().hex[:12]
     cost = 0.0
-    if profile and user.id != "local-dev" and not is_admin_user(profile, user.email):
+    if profile and user.id != "local-dev" and not is_admin:
         cost, charged = charge_for_paper(user.id, job_id, ref_code)
         if not charged:
             raise HTTPException(402, "Payment failed — insufficient wallet balance.")
@@ -744,8 +952,44 @@ def start_run(req: FlowRunRequest, user: AuthUser = Depends(require_user)) -> Jo
         flow_nodes=req.nodes,
         flow_edges=req.edges,
     )
-    _put_job(job)
-    _persist_job(job)
+
+    topic_conflict_msg = (
+        "You already generated a paper for this topic, or a run is in progress. "
+        "Re-edit its sections, wait for the current run, or start a new paper with a different topic."
+    )
+
+    if user.id != "local-dev" and not is_admin:
+        if not claim_local_topic(user.id, topic, job_id):
+            if cost:
+                refund_for_paper(user.id, job_id, float(cost))
+            raise HTTPException(409, topic_conflict_msg)
+
+    with jobs_lock:
+        if active_run_limit_reached(jobs):
+            release_local_topic(user.id, topic, job_id)
+            limit = settings.max_concurrent_runs
+            slot_busy = True
+        else:
+            slot_busy = False
+            _put_job_unlocked(job)
+    if slot_busy:
+        if cost:
+            refund_for_paper(user.id, job_id, float(cost))
+        raise HTTPException(
+            503,
+            f"Server busy — max {limit} paper runs at once. Try again in a few minutes.",
+        )
+
+    try:
+        _persist_job(job)
+    except TopicConflictError:
+        release_local_topic(user.id, topic, job_id)
+        with jobs_lock:
+            jobs.pop(job_id, None)
+            _job_access.pop(job_id, None)
+        if cost:
+            refund_for_paper(user.id, job_id, float(cost))
+        raise HTTPException(409, topic_conflict_msg) from None
 
     thread = threading.Thread(
         target=_run_job,
@@ -768,6 +1012,12 @@ def resume_job(job_id: str, req: FlowRunRequest, user: AuthUser = Depends(requir
             raise HTTPException(400, "Only failed jobs can be resumed.")
         if not job.can_resume:
             raise HTTPException(400, "No checkpoint found for this job — start a new run.")
+        if active_run_limit_reached(jobs):
+            limit = settings.max_concurrent_runs
+            raise HTTPException(
+                503,
+                f"Server busy — max {limit} paper runs at once. Try again in a few minutes.",
+            )
 
     try:
         load_paper_state(job_id)
@@ -938,6 +1188,120 @@ def _run_job(job_id: str, nodes: list[dict], edges: list[dict], *, resume: bool 
             error=str(exc),
             resumed=resume,
         )
+    finally:
+        if job.user_id and job.topic:
+            release_local_topic(job.user_id, job.topic, job_id)
+
+
+def _load_audit_state(job_id: str, job: Job) -> dict:
+    try:
+        state, _meta = load_paper_state(job_id)
+        return state
+    except FileNotFoundError:
+        if not job.md_path:
+            raise HTTPException(404, "Saved paper state not found — re-run the workflow first.")
+        raise HTTPException(
+            404,
+            "Saved paper state not found — re-run the full workflow to enable the audit report.",
+        )
+
+
+@app.get("/api/jobs/{job_id}/audit")
+def get_job_audit(job_id: str, user: AuthUser = Depends(require_user)) -> dict:
+    job = _get_job(job_id, user)
+    if not job or job.status != "completed":
+        raise HTTPException(400, "Audit is available after a completed paper run.")
+    _assert_job_access(job, user)
+    state = _load_audit_state(job_id, job)
+    return build_paper_audit_report(state).to_dict()
+
+
+@app.post("/api/jobs/{job_id}/audit/fix-flagged", response_model=JobResponse)
+def start_fix_flagged(job_id: str, user: AuthUser = Depends(require_user)):
+    job = _get_job(job_id, user)
+    if not job or job.status != "completed":
+        raise HTTPException(400, "Job must be completed before fixing flagged sections.")
+    if not job.md_path:
+        raise HTTPException(400, "No paper output for this job.")
+    _assert_job_access(job, user)
+
+    try:
+        state, meta = load_paper_state(job_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Saved paper state not found — re-run the full workflow first.")
+
+    fix_job_id = f"{job_id}-fix-{uuid.uuid4().hex[:6]}"
+    fix_job = Job(id=fix_job_id, user_id=job.user_id)
+    _put_job(fix_job)
+
+    nodes = meta.get("nodes") or job.flow_nodes or []
+    edges = meta.get("edges") or job.flow_edges or []
+
+    thread = threading.Thread(
+        target=_run_fix_flagged,
+        args=(job_id, fix_job_id, state, meta, nodes, edges),
+        daemon=True,
+    )
+    thread.start()
+    return JobResponse(job_id=fix_job_id)
+
+
+def _run_fix_flagged(
+    parent_id: str,
+    fix_job_id: str,
+    state: dict,
+    meta: dict,
+    nodes: list[dict],
+    edges: list[dict],
+) -> None:
+    parent = jobs[parent_id]
+    fixjob = jobs[fix_job_id]
+
+    def progress(stage: str, message: str, extra: dict) -> None:
+        event = {"t": time.time(), "stage": stage, "message": message, **extra}
+        with jobs_lock:
+            fixjob.events.append(event)
+            fixjob.status = stage
+
+    try:
+        with jobs_lock:
+            fixjob.status = "running"
+        t0 = time.perf_counter()
+        result = fix_flagged_sections(state, progress=progress)
+        elapsed = time.perf_counter() - t0
+        persist_job_state(parent_id, result, meta, nodes, edges)
+
+        md_path = pathlib.Path(parent.md_path)
+        pdf_path = update_paper_files(result, md_path, template_id=parent.template_id)
+
+        with jobs_lock:
+            parent.revision += 1
+            parent.result = {
+                **(parent.result or {}),
+                "domain": result.get("domain"),
+                "title": result.get("title"),
+                "turnitin_ready": result.get("turnitin_ready", False),
+                "sections": len(result.get("sections_plan") or []),
+                "revision": parent.revision,
+                "section_titles": _section_titles(result, parent.node_section_map or {}),
+            }
+            parent.pdf_path = str(pdf_path)
+            fixjob.status = "completed"
+            fixjob.elapsed = elapsed
+            fixjob.result = {**parent.result, "parent_job_id": parent_id, "fix_flagged": True}
+            fixjob.md_path = str(md_path)
+            fixjob.pdf_path = str(pdf_path)
+            fixjob.events.append({
+                "t": time.time(),
+                "stage": "completed",
+                "message": f"Flagged sections polished (revision {parent.revision})",
+            })
+        _persist_job(parent)
+        _persist_job(fixjob)
+    except Exception as exc:
+        with jobs_lock:
+            fixjob.status = "failed"
+            fixjob.error = str(exc)
 
 
 @app.get("/api/jobs/{job_id}")
@@ -947,7 +1311,7 @@ def get_job(job_id: str, user: AuthUser = Depends(require_user)) -> dict:
         raise HTTPException(404, "Job not found")
     _assert_job_access(job, user)
     with jobs_lock:
-        return {
+        payload = {
             "id": job.id,
             "status": job.status,
             "events": job.events[-50:],
@@ -968,12 +1332,15 @@ def get_job(job_id: str, user: AuthUser = Depends(require_user)) -> dict:
                 "md": f"/api/jobs/{job_id}/download/md" if job.md_path else None,
             },
         }
+    payload["reedit_limits"] = _load_reedit_limits(job_id, job)
+    return payload
 
 
 @app.get("/api/jobs/{job_id}/preview")
 def preview_job(
     job_id: str,
     template: str = "classic",
+    highlights: bool = False,
     st: str | None = None,
     creds: HTTPAuthorizationCredentials | None = Depends(_scoped_bearer),
 ):
@@ -982,13 +1349,26 @@ def preview_job(
     user = resolve_scoped_user(
         creds, st, scope="job_preview", resource_id=job_id, extra=template,
     )
-    job = _get_job(job_id, user)
+    job = _lookup_job(job_id)
     if not job or not job.md_path:
         raise HTTPException(404, "Preview not available")
     _assert_job_access(job, user)
-    md_path = job.md_path
-    text = pathlib.Path(md_path).read_text(encoding="utf-8")
-    return HTMLResponse(render_preview_html(text, template))
+    text = pathlib.Path(job.md_path).read_text(encoding="utf-8")
+    moderate: list[str] | None = None
+    severe: list[str] | None = None
+    if highlights:
+        try:
+            state = _load_audit_state(job_id, job)
+            report = build_paper_audit_report(state)
+            moderate = report.highlights
+            severe = report.severe_highlights
+        except HTTPException:
+            pass
+    return HTMLResponse(
+        render_preview_html(
+            text, template, audit_highlights=moderate, audit_severe=severe,
+        )
+    )
 
 
 @app.post("/api/jobs/{job_id}/export")
@@ -1033,13 +1413,41 @@ def start_reedit(job_id: str, req: ReeditRequest, user: AuthUser = Depends(requi
     if not node or node.get("type") != "section":
         raise HTTPException(400, "Select a Section node to re-edit.")
 
+    stored = next((n for n in (job.flow_nodes or []) if n.get("id") == req.node_id), None)
+    node = merge_reedit_section_node(stored, node)
+
+    if req.mode not in _REEDIT_MODES:
+        raise HTTPException(400, "Invalid re-edit mode.")
+    mode = req.mode
+
+    profile = (
+        get_profile(user.id, user_jwt=user.access_token)
+        if user.id != "local-dev"
+        else None
+    )
+    is_admin = bool(profile) and is_admin_user(profile, user.email)
+
+    with section_lock(job_id, req.node_id):
+        usage = meta.get("reedit_usage") or {}
+        if not is_admin:
+            allowed, message, retry_after, _info = check_reedit_allowed(usage, req.node_id)
+            if not allowed:
+                raise HTTPException(
+                    429,
+                    message,
+                    headers={"Retry-After": str(retry_after)},
+                )
+        meta["reedit_usage"] = record_reedit(usage, req.node_id)
+        save_paper_state(job_id, state, meta)
+
     reedit_job_id = f"{job_id}-re-{uuid.uuid4().hex[:6]}"
     reedit_job = Job(id=reedit_job_id, user_id=job.user_id)
     _put_job(reedit_job)
 
     thread = threading.Thread(
         target=_run_reedit,
-        args=(job_id, reedit_job_id, state, meta, node, req.nodes, req.edges),
+        args=(job_id, reedit_job_id, state, meta, node, req.nodes, req.edges, req.node_id),
+        kwargs={"mode": mode},
         daemon=True,
     )
     thread.start()
@@ -1054,6 +1462,9 @@ def _run_reedit(
     node: dict,
     nodes: list[dict],
     edges: list[dict],
+    node_id: str,
+    *,
+    mode: str = "rewrite",
 ) -> None:
     parent = jobs[parent_id]
     rejob = jobs[reedit_job_id]
@@ -1076,7 +1487,7 @@ def _run_reedit(
         with jobs_lock:
             rejob.status = "running"
         t0 = time.perf_counter()
-        result = reedit_section(state, node, node_map, progress=progress)
+        result = reedit_section(state, node, node_map, mode=mode, progress=progress)
         elapsed = time.perf_counter() - t0
         meta["node_section_map"] = node_map
         persist_job_state(parent_id, result, meta, nodes, edges)
@@ -1126,6 +1537,14 @@ def _run_reedit(
         _persist_job(parent)
         _persist_job(rejob)
     except Exception as exc:
+        try:
+            _state, meta_fresh = load_paper_state(parent_id)
+            meta_fresh["reedit_usage"] = unrecord_reedit(
+                meta_fresh.get("reedit_usage") or {}, node_id,
+            )
+            save_paper_state(parent_id, _state, meta_fresh)
+        except Exception:
+            log.warning("Could not roll back re-edit limit for job %s section %s", parent_id, node_id)
         with jobs_lock:
             rejob.status = "failed"
             rejob.error = str(exc)
@@ -1154,6 +1573,7 @@ async def job_events(
                 if not job:
                     yield "data: {\"error\":\"not found\"}\n\n"
                     break
+                _touch_job_access(job_id)
                 new_events = job.events[seen:]
                 seen = len(job.events)
                 status = job.status
@@ -1204,6 +1624,28 @@ def download(
     media = "application/pdf" if fmt == "pdf" else "text/markdown"
     return FileResponse(p, media_type=media, filename=p.name)
 
+
+if not UI_DIST.exists():
+    @app.get("/")
+    def ui_not_built():
+        from fastapi.responses import HTMLResponse
+
+        return HTMLResponse(
+            """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"/>
+<title>Paper Flow — UI not built</title>
+<style>body{font-family:system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;line-height:1.5}
+code{background:#f3f4f6;padding:2px 6px;border-radius:4px}</style></head>
+<body>
+<h1>Backend is running — UI not built yet</h1>
+<p>Build the frontend, then refresh this page:</p>
+<pre><code>cd ui && npm install && npm run build</code></pre>
+<p>Or run the dev UI (hot reload) in a second terminal:</p>
+<pre><code>cd ui && npm run dev</code></pre>
+<p>Then open <a href="http://localhost:5173">http://localhost:5173</a></p>
+<p>API health: <a href="/api/health">/api/health</a></p>
+</body></html>"""
+        )
 
 if UI_DIST.exists():
     app.mount("/", StaticFiles(directory=UI_DIST, html=True), name="ui")

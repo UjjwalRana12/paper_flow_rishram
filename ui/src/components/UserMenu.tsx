@@ -10,14 +10,19 @@ export default function UserMenu({ onAdmin }: { onAdmin?: () => void }) {
   if (!user) return null;
 
   const balance = Number(profile?.wallet_balance ?? 0);
-  const cost = pricing?.paper_cost_inr ?? 1;
+  const sale = pricing?.sale_price_inr ?? pricing?.paper_cost_inr ?? 1;
+  const list = pricing?.list_price_inr ?? sale;
+  const costLabel =
+    list > sale
+      ? `₹${sale.toLocaleString("en-IN")} per paper (list ₹${list.toLocaleString("en-IN")})`
+      : `₹${sale.toLocaleString("en-IN")} per paper`;
 
   return (
     <>
       <div className="flex items-center gap-2">
         <span
           className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10px] font-semibold text-emerald-800 sm:flex"
-          title={`₹${cost.toLocaleString("en-IN")} per paper`}
+          title={costLabel}
         >
           <IndianRupee className="h-3 w-3" />
           {balance.toLocaleString("en-IN")} credits

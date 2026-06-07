@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from agents.base import BaseSectionAgent
+from agents.originality_agent import OriginalityAgent
 from agents.reviewer import Reviewer
 from core.config import settings
 from core.context_util import compact_section_excerpt
@@ -129,6 +130,16 @@ class SmartSectionAgent:
                 if not orig.ok:
                     feedback += "\nUNIQUENESS:\n" + "\n".join(f"- {x}" for x in orig.issues)
                 draft = writer.revise(working, draft, feedback)
+
+            orig = audit_section(draft, sources, phrase_registry=registry)
+            if not orig.ok and settings.enable_originality_polish and self._llm:
+                polish = OriginalityAgent(llm=self._llm)
+                draft, registry = polish.polish_section(
+                    spec.title,
+                    draft,
+                    sources=sources,
+                    registry=registry,
+                )
 
             contents[spec.id] = draft
             registry |= build_phrase_registry(draft)

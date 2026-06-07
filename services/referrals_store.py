@@ -7,6 +7,8 @@ import re
 import secrets
 from datetime import datetime
 
+from core.config import settings
+from services.pricing_settings_store import get_sale_price_inr
 from services.referral_settings_store import get_referral_settings
 from storage.supabase_client import db_client, get_supabase, has_service_role, supabase_enabled
 from services.wallet_store import adjust_balance
@@ -408,7 +410,7 @@ def get_user_referral_info(user_id: str) -> dict:
                 code = profile["personal_referral_code"]
         except Exception:
             pass
-    paper_cost = float(__import__("config").settings.paper_cost_inr)
+    paper_cost = get_sale_price_inr()
     referee_pct = int(cfg.get("referee_discount_percent") or 0)
     referee_fixed = float(cfg.get("referee_discount_amount") or 0)
     friend_pays = paper_cost

@@ -23,6 +23,7 @@ from core.llm import build_judge_llm, build_writer_llm
 from writing.originality import audit_section
 from core.sections import SectionSpec, plan_from_state
 from core.state import PaperState
+from .flow_validation import sanitize_section_data
 from writing.uniqueness import build_phrase_registry
 
 ProgressFn = Callable[[str, str, dict], None]
@@ -125,6 +126,16 @@ def _write_single_section(
             feedback += "\nUNIQUENESS:\n" + "\n".join(f"- {x}" for x in orig.issues)
         draft = writer.revise(working, draft, feedback)
 
+    orig = audit_section(draft, sources, phrase_registry=registry)
+    if not orig.ok and settings.enable_originality_polish and writer_llm:
+        polish = OriginalityAgent(llm=writer_llm)
+        draft, registry = polish.polish_section(
+            spec.title,
+            draft,
+            sources=sources,
+            registry=registry,
+        )
+
     registry |= build_phrase_registry(draft)
     return draft, registry
 
@@ -211,6 +222,7 @@ def run_custom_flow(
             _checkpoint(node.id)
 
         elif kind == "section":
+            data = sanitize_section_data(data)
             title = str(data.get("title") or data.get("label") or "Section").strip()
             purpose = str(data.get("purpose") or data.get("topic") or title).strip()
             include_figure = bool(data.get("includeFigure", False))
@@ -273,6 +285,26 @@ def run_custom_flow(
             _checkpoint(node.id)
 
         elif kind == "figures":
+            figures_prompt = str(data.get("figurePrompt") or "").strip()
+            if figures_prompt:
+                plan = plan_from_state(state)
+                updated = []
+                for spec in plan:
+                    if spec.include_figure and not (spec.figure_prompt or "").strip():
+                        updated.append(
+                            SectionSpec(
+                                id=spec.id,
+                                title=spec.title,
+                                purpose=spec.purpose,
+                                target_words=spec.target_words,
+                                include_figure=True,
+                                figure_prompt=figures_prompt,
+                            )
+                        )
+                    else:
+                        updated.append(spec)
+                if updated:
+                    state = {**state, "sections_plan": [s.to_dict() for s in updated]}
             _emit(progress, "figures", "Adding schematic figures…", {"node_id": node.id})
             patch = figure_agent(state)
             if patch:
@@ -309,27 +341,27 @@ def default_flow_template() -> dict[str, Any]:
     """Starter graph shown when the UI loads."""
     return {
         "nodes": [
-            {"id": "topic-1", "type": "topic", "position": {"x": 80, "y": 220},
+            {"id": "topic-1", "type": "topic", "position": {"x": 60, "y": 220},
              "data": {"label": "Research Topic", "topic": "",
                       "authors": [{"name": "", "email": ""}]}},
-            {"id": "outline-1", "type": "outline", "position": {"x": 360, "y": 220},
+            {"id": "outline-1", "type": "outline", "position": {"x": 400, "y": 220},
              "data": {"label": "Smart Outline"}},
-            {"id": "bib-1", "type": "bibliography", "position": {"x": 640, "y": 120},
+            {"id": "bib-1", "type": "bibliography", "position": {"x": 760, "y": 80},
              "data": {"label": "Bibliography"}},
-            {"id": "sec-intro", "type": "section", "position": {"x": 640, "y": 280},
+            {"id": "sec-intro", "type": "section", "position": {"x": 760, "y": 280},
              "data": {"label": "Introduction", "title": "Introduction",
                       "purpose": "Motivate the problem and state the thesis.", "includeFigure": False}},
-            {"id": "sec-method", "type": "section", "position": {"x": 920, "y": 200},
+            {"id": "sec-method", "type": "section", "position": {"x": 1140, "y": 180},
              "data": {"label": "Methodology", "title": "Methodology",
                       "purpose": "Explain the approach or framework.", "includeFigure": True}},
-            {"id": "sec-results", "type": "section", "position": {"x": 920, "y": 360},
+            {"id": "sec-results", "type": "section", "position": {"x": 1140, "y": 380},
              "data": {"label": "Results", "title": "Results",
                       "purpose": "Present findings and analysis.", "includeFigure": True}},
-            {"id": "abstract-1", "type": "abstract", "position": {"x": 1200, "y": 280},
+            {"id": "abstract-1", "type": "abstract", "position": {"x": 1520, "y": 280},
              "data": {"label": "Abstract"}},
-            {"id": "orig-1", "type": "originality", "position": {"x": 1480, "y": 280},
+            {"id": "orig-1", "type": "originality", "position": {"x": 1880, "y": 280},
              "data": {"label": "Uniqueness Pass"}},
-            {"id": "compile-1", "type": "compile", "position": {"x": 1760, "y": 280},
+            {"id": "compile-1", "type": "compile", "position": {"x": 2240, "y": 280},
              "data": {"label": "Export PDF"}},
         ],
         "edges": [

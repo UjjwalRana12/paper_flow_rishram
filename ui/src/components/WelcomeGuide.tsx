@@ -26,8 +26,8 @@ export default function WelcomeGuide({ topicEmpty, onLoadLinear }: WelcomeGuideP
   ];
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-10 flex items-start justify-center pt-24">
-      <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-indigo-100 bg-white/95 p-5 shadow-xl backdrop-blur-sm">
+    <div className="pointer-events-none absolute inset-0 z-10 flex items-start justify-center px-4 pt-16 sm:pt-24">
+      <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-indigo-100 bg-white/95 p-4 shadow-xl backdrop-blur-sm sm:p-5">
         <div className="mb-3 flex items-start justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-gray-800">Welcome to Paper Flow</h3>

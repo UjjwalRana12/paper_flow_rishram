@@ -2,6 +2,7 @@ import {
   CheckCircle2,
   Clock,
   Eye,
+  FilePlus,
   IndianRupee,
   Loader2,
   Mail,
@@ -33,11 +34,14 @@ interface RunPanelProps {
   referralCode: string;
   onReferralCodeChange: (code: string) => void;
   walletBalance?: number;
+  isAdmin?: boolean;
   userEmail?: string | null;
   userName?: string | null;
   onWalletRefresh?: () => void;
   onRun: () => void;
   onResume?: () => void;
+  paperCompleted?: boolean;
+  onNewPaper?: () => void;
   onClose: () => void;
   onOpenExport?: () => void;
 }
@@ -56,11 +60,14 @@ export default function RunPanel({
   referralCode,
   onReferralCodeChange,
   walletBalance,
+  isAdmin,
   userEmail,
   userName,
   onWalletRefresh,
   onRun,
   onResume,
+  paperCompleted,
+  onNewPaper,
   onClose,
   onOpenExport,
 }: RunPanelProps) {
@@ -100,9 +107,11 @@ export default function RunPanel({
   };
   const failed = job?.status === "failed";
   const done = job?.status === "completed";
-  const effectiveCost = pricing?.effective_cost_inr ?? 1;
+  const effectiveCost = pricing?.effective_cost_inr ?? pricing?.sale_price_inr ?? pricing?.paper_cost_inr ?? 1;
+  const salePrice = pricing?.sale_price_inr ?? pricing?.paper_cost_inr ?? effectiveCost;
+  const listPrice = pricing?.list_price_inr ?? salePrice;
   const insufficientBalance =
-    walletBalance != null && walletBalance < effectiveCost;
+    !isAdmin && walletBalance != null && walletBalance < effectiveCost;
 
   const openExport = () => {
     if (onOpenExport) onOpenExport();
@@ -111,7 +120,7 @@ export default function RunPanel({
 
   return (
     <>
-      <div className="panel absolute bottom-5 right-5 z-20 flex w-[400px] flex-col overflow-hidden rounded-xl border shadow-n8n-hover">
+      <div className="panel run-panel absolute inset-x-0 bottom-[4.25rem] z-20 flex max-h-[min(70vh,520px)] w-full flex-col overflow-hidden rounded-t-2xl border shadow-n8n-hover sm:inset-x-auto sm:bottom-5 sm:right-5 sm:max-h-[85vh] sm:w-[min(420px,calc(100vw-2rem))] sm:rounded-xl lg:bottom-5">
         <div className="flex items-center justify-between border-b border-gray-100 bg-gray-50/50 px-4 py-3">
           <div className="flex items-center gap-2">
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-n8n-coral/10">
@@ -153,14 +162,37 @@ export default function RunPanel({
               </span>
             )}
           </div>
-          <p className="text-lg font-bold text-gray-800">
-            ₹{(pricing?.effective_cost_inr ?? 1).toLocaleString("en-IN")}
-            {pricing && pricing.effective_cost_inr < pricing.paper_cost_inr && (
-              <span className="ml-2 text-xs font-normal text-gray-400 line-through">
-                ₹{pricing.paper_cost_inr.toLocaleString("en-IN")}
-              </span>
-            )}
-          </p>
+          {isAdmin ? (
+            <p className="text-lg font-bold text-emerald-600">
+              Free
+              <span className="ml-2 text-[10px] font-medium text-gray-400">Admin — no charge</span>
+            </p>
+          ) : (
+            <div>
+              <p className="text-lg font-bold text-gray-800">
+                {listPrice > salePrice && (
+                  <span className="mr-2 text-sm font-normal text-gray-400 line-through">
+                    ₹{listPrice.toLocaleString("en-IN")}
+                  </span>
+                )}
+                {effectiveCost < salePrice ? (
+                  <>
+                    <span className="mr-2 text-sm font-normal text-gray-400 line-through">
+                      ₹{salePrice.toLocaleString("en-IN")}
+                    </span>
+                    ₹{effectiveCost.toLocaleString("en-IN")}
+                  </>
+                ) : (
+                  <>₹{salePrice.toLocaleString("en-IN")}</>
+                )}
+              </p>
+              {listPrice > salePrice && effectiveCost >= salePrice && (
+                <p className="mt-0.5 text-[9px] font-medium text-emerald-700">
+                  Limited offer — save ₹{(listPrice - salePrice).toLocaleString("en-IN")} vs list price
+                </p>
+              )}
+            </div>
+          )}
           <div className="mt-2 flex gap-1.5">
             <div className="relative flex-1">
               <Tag className="absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-gray-400" />
@@ -327,14 +359,32 @@ export default function RunPanel({
         )}
 
         <div className="border-t border-gray-100 p-3">
-          <button
-            type="button"
-            disabled={running || insufficientBalance}
-            onClick={onRun}
-            className="btn-n8n w-full rounded-lg py-2.5 text-sm disabled:opacity-60"
-          >
-            {running ? "Quality review in progress…" : "Execute workflow"}
-          </button>
+          {paperCompleted ? (
+            <div className="space-y-2">
+              <p className="text-center text-[10px] leading-snug text-gray-500">
+                Paper generated. Re-edit any section to refine it — to write a
+                different paper, start a new one.
+              </p>
+              <button
+                type="button"
+                disabled={running}
+                onClick={onNewPaper}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 py-2.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+              >
+                <FilePlus className="h-4 w-4" />
+                Start new paper
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={running || insufficientBalance}
+              onClick={onRun}
+              className="btn-n8n w-full rounded-lg py-2.5 text-sm disabled:opacity-60"
+            >
+              {running ? "Quality review in progress…" : "Execute workflow"}
+            </button>
+          )}
         </div>
       </div>
 

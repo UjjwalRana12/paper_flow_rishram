@@ -1,16 +1,24 @@
-import { CheckCircle2, Download, Eye, FileText, Loader2, Pencil, Printer, Shield, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { CheckCircle2, Download, Eye, FileText, Highlighter, ImageIcon, Loader2, Pencil, Printer, Shield, Sparkles, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   exportPaper,
   fetchJob,
+  fetchPaperAudit,
+  fetchPaperPreviewHtml,
   fetchPapers,
   fetchPrintTemplates,
+  fixFlaggedSections,
   signedUrl,
+  subscribeJobEvents,
+  type PaperAuditReport,
   type PaperSummary,
   type PrintTemplateMeta,
+  type ReeditMode,
 } from "../api/client";
-import type { LastReedit, ReeditProgress } from "../types/flow";
+import type { LastReedit, ReeditLimitInfo, ReeditProgress } from "../types/flow";
 import SectionCompare from "./SectionCompare";
+import SubmissionAuditPanel from "./SubmissionAuditPanel";
+import SubmissionChecklistModal from "./SubmissionChecklistModal";
 
 interface SectionTitle {
   node_id: string;
@@ -25,8 +33,9 @@ interface PaperExportModalProps {
   reeditProgress?: ReeditProgress | null;
   lastReedit?: LastReedit | null;
   previewRevision?: number;
-  onReeditSection?: (nodeId: string) => void;
+  onReeditSection?: (nodeId: string, mode?: ReeditMode) => void;
   onDismissCompare?: () => void;
+  onFixComplete?: () => void;
   onClose: () => void;
 }
 
@@ -38,6 +47,7 @@ export default function PaperExportModal({
   previewRevision = 1,
   onReeditSection,
   onDismissCompare,
+  onFixComplete,
   onClose,
 }: PaperExportModalProps) {
   const [papers, setPapers] = useState<PaperSummary[]>([]);
@@ -49,17 +59,29 @@ export default function PaperExportModal({
   const [exporting, setExporting] = useState(false);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState("");
+  const [previewHtml, setPreviewHtml] = useState("");
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewNonce, setPreviewNonce] = useState(0);
+  const [reeditLimits, setReeditLimits] = useState<Record<string, ReeditLimitInfo>>({});
+  const [audit, setAudit] = useState<PaperAuditReport | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [fixingFlagged, setFixingFlagged] = useState(false);
+  const [showHighlights, setShowHighlights] = useState(true);
+  const [showChecklist, setShowChecklist] = useState(false);
 
   const reeditActive = Boolean(reeditProgress?.active);
+  const busy = reeditActive || fixingFlagged;
 
   const loadJobMeta = useCallback(async (pid: string) => {
     try {
       const j = await fetchJob(pid);
       setSections(j.section_titles ?? j.result?.section_titles ?? []);
       setRevision(j.revision ?? j.result?.revision ?? 1);
+      setReeditLimits(j.reedit_limits ?? {});
     } catch {
       setSections([]);
+      setReeditLimits({});
     }
   }, []);
 
@@ -67,6 +89,18 @@ export default function PaperExportModal({
     const p = await fetchPapers();
     setPapers(p);
     return p;
+  }, []);
+
+  const loadAudit = useCallback(async (pid: string) => {
+    setAuditLoading(true);
+    try {
+      const report = await fetchPaperAudit(pid);
+      setAudit(report);
+    } catch {
+      setAudit(null);
+    } finally {
+      setAuditLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -77,9 +111,10 @@ export default function PaperExportModal({
       if (pickId) {
         setPaperId(pickId);
         loadJobMeta(pickId);
+        loadAudit(pickId);
       }
     });
-  }, [initialPaperId, jobId, loadJobMeta, refreshPapers]);
+  }, [initialPaperId, jobId, loadJobMeta, loadAudit, refreshPapers]);
 
   useEffect(() => {
     if (previewRevision > revision) {
@@ -89,35 +124,111 @@ export default function PaperExportModal({
       const pid = paperId ?? jobId ?? initialPaperId;
       if (pid) {
         loadJobMeta(pid);
+        loadAudit(pid);
         refreshPapers();
       }
     }
-  }, [previewRevision, revision, paperId, jobId, initialPaperId, loadJobMeta, refreshPapers]);
+  }, [previewRevision, revision, paperId, jobId, initialPaperId, loadJobMeta, loadAudit, refreshPapers]);
 
   const selectedPaper = papers.find((p) => (p.job_id ?? p.id) === paperId) ?? papers[0];
   const selectedTemplate = templates.find((t) => t.id === templateId) ?? templates[0];
   const activeId = paperId ?? selectedPaper?.job_id ?? selectedPaper?.id ?? "";
 
+  const sectionNodeById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const s of sections) {
+      if (s.section_id && s.node_id) map[s.section_id] = s.node_id;
+    }
+    return map;
+  }, [sections]);
+
+  useEffect(() => {
+    if (activeId) loadAudit(activeId);
+  }, [activeId, revision, previewRevision, loadAudit]);
+
   useEffect(() => {
     if (!activeId) {
       setPreviewUrl("");
+      setPreviewHtml("");
+      setPreviewError(null);
       return;
     }
     let cancelled = false;
-    signedUrl(`/api/papers/${activeId}/preview?template=${templateId}`)
-      .then((url) => {
-        if (!cancelled) setPreviewUrl(url);
+    setPreviewLoading(true);
+    setPreviewError(null);
+    fetchPaperPreviewHtml(activeId, templateId, { useJob: true, highlights: showHighlights })
+      .then((html) => {
+        if (cancelled) return;
+        setPreviewHtml(html);
+        setPreviewUrl("");
       })
-      .catch(() => {
-        if (!cancelled) setPreviewUrl("");
+      .catch(async (err) => {
+        if (cancelled) return;
+        try {
+          const html = await fetchPaperPreviewHtml(activeId, templateId, { useJob: false });
+          if (cancelled) return;
+          setPreviewHtml(html);
+          setPreviewUrl("");
+          setPreviewError(null);
+        } catch {
+          if (cancelled) return;
+          setPreviewHtml("");
+          setPreviewUrl("");
+          setPreviewError(err instanceof Error ? err.message : "Preview unavailable");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [activeId, templateId, revision, previewNonce]);
+  }, [activeId, templateId, revision, previewNonce, showHighlights]);
 
-  const handlePrint = useCallback(async () => {
-    if (!activeId || reeditActive) return;
+  const runFixFlagged = useCallback(async () => {
+    if (!activeId || busy) return;
+    setFixingFlagged(true);
+    setShowChecklist(false);
+    try {
+      const fixJobId = await fixFlaggedSections(activeId);
+      await new Promise<void>((resolve, reject) => {
+        subscribeJobEvents(
+          fixJobId,
+          () => {},
+          () => {
+            fetchJob(activeId)
+              .then(() => {
+                setRevision((r) => r + 1);
+                setPreviewNonce((n) => n + 1);
+                setPdfUrl(null);
+                loadJobMeta(activeId);
+                loadAudit(activeId);
+                refreshPapers();
+                onFixComplete?.();
+                resolve();
+              })
+              .catch(reject);
+          },
+        );
+      });
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Fix failed");
+    } finally {
+      setFixingFlagged(false);
+    }
+  }, [activeId, busy, loadAudit, loadJobMeta, onFixComplete, refreshPapers]);
+
+  const handleFixSection = useCallback(
+    (sectionId: string, nodeId?: string) => {
+      const nid = nodeId ?? sectionNodeById[sectionId];
+      if (nid) onReeditSection?.(nid, "deai");
+    },
+    [onReeditSection, sectionNodeById],
+  );
+
+  const doPrint = useCallback(async () => {
+    if (!activeId || busy) return;
+    setShowChecklist(false);
     setExporting(true);
     try {
       const res = await exportPaper(activeId, templateId);
@@ -127,13 +238,29 @@ export default function PaperExportModal({
     } finally {
       setExporting(false);
     }
-  }, [activeId, templateId, reeditActive]);
+  }, [activeId, templateId, busy]);
+
+  const handlePrint = useCallback(() => {
+    if (!activeId || busy) return;
+    if (!audit?.checklist?.length) {
+      void doPrint();
+      return;
+    }
+    const blocking = audit.checklist.filter((c) => c.id !== "turnitin_settings");
+    const allPass = blocking.every((c) => c.passed);
+    if (allPass) {
+      void doPrint();
+    } else {
+      setShowChecklist(true);
+    }
+  }, [activeId, audit, busy, doPrint]);
 
   const reeditNodeId = reeditProgress?.nodeId;
+  const reeditMode = reeditProgress?.mode;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-      <div className="panel flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-2 backdrop-blur-sm sm:items-center sm:p-4">
+      <div className="panel flex h-[96dvh] w-full max-w-6xl flex-col overflow-hidden rounded-t-2xl border shadow-2xl sm:h-[92vh] sm:rounded-2xl">
         <div className="flex items-center justify-between border-b border-gray-100 px-5 py-4">
           <div>
             <h2 className="text-base font-bold text-gray-800">Review & print your paper</h2>
@@ -171,7 +298,12 @@ export default function PaperExportModal({
               </span>
             ) : (
               <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[9px] font-semibold text-amber-800">
-                Review citations before submit
+                Review audit before submit
+              </span>
+            )}
+            {audit && (
+              <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${audit.score >= 85 ? "bg-emerald-100 text-emerald-700" : audit.score >= 65 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-700"}`}>
+                Audit score {audit.score}
               </span>
             )}
             {selectedPaper.elapsed != null && selectedPaper.elapsed > 0 && (
@@ -181,6 +313,16 @@ export default function PaperExportModal({
             )}
           </div>
         )}
+
+        <SubmissionAuditPanel
+          audit={audit}
+          loading={auditLoading}
+          fixing={fixingFlagged}
+          onRefresh={() => activeId && loadAudit(activeId)}
+          onFixAll={() => void runFixFlagged()}
+          onFixSection={handleFixSection}
+          sectionNodeById={sectionNodeById}
+        />
 
         <div className="border-b border-gray-100 bg-gray-50/60 px-4 py-3">
           <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-gray-400">
@@ -194,11 +336,12 @@ export default function PaperExportModal({
                 <button
                   key={pid}
                   type="button"
-                  disabled={reeditActive}
+                  disabled={busy}
                   onClick={() => {
                     setPaperId(pid);
                     setPdfUrl(null);
                     loadJobMeta(pid);
+                    loadAudit(pid);
                   }}
                   className={`flex min-w-[200px] max-w-[240px] shrink-0 flex-col rounded-xl border p-3 text-left transition disabled:opacity-50 ${
                     active
@@ -236,41 +379,72 @@ export default function PaperExportModal({
 
         {sections.length > 0 && (
           <div className="border-b border-gray-100 bg-indigo-50/30 px-4 py-3">
-            <p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-gray-400">
-              2 · Re-edit a section (optional)
+            <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-gray-400">
+              2 · Refine a section (optional)
             </p>
-            <p className="mb-2 text-[10px] text-gray-500">
-              Change the text in a section node on the canvas first, then click Re-edit — only that section is rewritten.
+            <p className="mb-3 text-[10px] text-gray-500">
+              Edit a section's brief or figure prompt on the canvas first, then choose an action — only that section is reprocessed.
             </p>
-            <div className="flex flex-wrap gap-2">
+            <div className="space-y-1.5">
               {sections.map((s) => {
-                const isEditing = reeditActive && reeditNodeId === s.node_id;
-                return (
+                const isEditing = busy && reeditActive && reeditNodeId === s.node_id;
+                const modeBusy = (m: ReeditMode) => isEditing && reeditMode === m;
+                const lim = reeditLimits[s.node_id];
+                const blocked = Boolean(lim && (!lim.allowed || lim.retry_after_seconds > 0));
+                const actionBtn = (
+                  mode: ReeditMode,
+                  label: string,
+                  Icon: typeof Pencil,
+                  tone: string,
+                  tip: string,
+                ) => (
                   <button
-                    key={s.node_id}
                     type="button"
-                    disabled={!onReeditSection || reeditActive}
-                    onClick={() => onReeditSection?.(s.node_id)}
-                    className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11px] font-semibold disabled:opacity-50 ${
-                      isEditing
-                        ? "border-orange-300 bg-orange-50 text-orange-700"
-                        : "border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50"
-                    }`}
+                    title={
+                      blocked && lim?.retry_after_seconds
+                        ? `Wait ${lim.retry_after_seconds}s`
+                        : blocked && lim?.remaining <= 0
+                          ? "Daily re-edit limit reached for this section"
+                          : tip
+                    }
+                    disabled={!onReeditSection || busy || blocked}
+                    onClick={() => onReeditSection?.(s.node_id, mode)}
+                    className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${tone}`}
                   >
-                    {isEditing ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Pencil className="h-3 w-3" />
-                    )}
-                    {isEditing ? `Editing ${s.title}…` : `Re-edit ${s.title}`}
+                    {modeBusy(mode) ? <Loader2 className="h-3 w-3 animate-spin" /> : <Icon className="h-3 w-3" />}
+                    {label}
                   </button>
+                );
+                return (
+                  <div
+                    key={s.node_id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-white px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <span className="block truncate text-[11px] font-semibold text-gray-700">{s.title}</span>
+                      {lim && (lim.retry_after_seconds > 0 || lim.remaining <= 0) ? (
+                        <span className="text-[9px] font-medium text-amber-700">
+                          {lim.retry_after_seconds > 0
+                            ? `Wait ${lim.retry_after_seconds}s`
+                            : "Limit reached"}
+                        </span>
+                      ) : lim ? (
+                        <span className="text-[9px] text-gray-400">{lim.remaining}/{lim.max} re-edits left</span>
+                      ) : null}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {actionBtn("rewrite", "Re-edit", Pencil, "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100", "Rephrase this section from its brief")}
+                      {actionBtn("deai", "Remove AI", Sparkles, "border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100", "Remove AI-sounding wording (advanced humanizer)")}
+                      {actionBtn("figure", "Image", ImageIcon, "border-pink-200 bg-pink-50 text-pink-600 hover:bg-pink-100", "Generate an image from this section's figure prompt")}
+                    </div>
+                  </div>
                 );
               })}
             </div>
           </div>
         )}
 
-        {lastReedit && !reeditActive && (
+        {lastReedit && !busy && (
           <SectionCompare compare={lastReedit} onDismiss={onDismissCompare} />
         )}
 
@@ -283,7 +457,7 @@ export default function PaperExportModal({
               <button
                 key={t.id}
                 type="button"
-                disabled={reeditActive}
+                disabled={busy}
                 onClick={() => {
                   setTemplateId(t.id);
                   setPdfUrl(null);
@@ -303,31 +477,88 @@ export default function PaperExportModal({
         </div>
 
         <div className="relative min-h-0 flex-1 bg-gray-100">
+          {activeId && audit && (audit.highlights.length > 0 || audit.severe_highlights.length > 0) && (
+            <div className="absolute right-3 top-3 z-10">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setShowHighlights((v) => !v);
+                  setPreviewNonce((n) => n + 1);
+                }}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold shadow-sm disabled:opacity-50 ${
+                  showHighlights
+                    ? "border-amber-300 bg-amber-50 text-amber-900"
+                    : "border-gray-200 bg-white text-gray-600"
+                }`}
+              >
+                <Highlighter className="h-3.5 w-3.5" />
+                {showHighlights ? "Highlights on" : "Show highlights"}
+              </button>
+            </div>
+          )}
           {activeId ? (
-            <iframe
-              key={`${activeId}-${templateId}-${revision}-${previewNonce}`}
-              title="Paper preview"
-              src={previewUrl}
-              className="h-full w-full border-0 bg-white"
-            />
+            previewLoading ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-gray-500">
+                <Loader2 className="h-7 w-7 animate-spin text-indigo-500" />
+                Loading preview…
+              </div>
+            ) : previewError ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+                <p className="text-sm font-semibold text-red-600">Preview unavailable</p>
+                <p className="text-xs text-gray-500">{previewError}</p>
+                <button
+                  type="button"
+                  onClick={() => setPreviewNonce((n) => n + 1)}
+                  className="mt-2 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                >
+                  Retry preview
+                </button>
+              </div>
+            ) : previewHtml ? (
+              <iframe
+                key={`${activeId}-${templateId}-${revision}-${previewNonce}`}
+                title="Paper preview"
+                srcDoc={previewHtml}
+                className="h-full w-full border-0 bg-white"
+                sandbox="allow-same-origin"
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center text-sm text-gray-400">
+                No preview content yet — finish a paper run first.
+              </div>
+            )
           ) : (
             <div className="flex h-full items-center justify-center text-sm text-gray-400">Select a paper above</div>
           )}
 
-          {reeditActive && (
+          {busy && (
             <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/85 backdrop-blur-[2px]">
               <Loader2 className="mb-3 h-8 w-8 animate-spin text-n8n-coral" />
               <p className="text-sm font-bold text-gray-800">
-                Re-editing {reeditProgress?.sectionTitle ?? "section"}…
+                {fixingFlagged
+                  ? "Fixing flagged sections…"
+                  : `Re-editing ${reeditProgress?.sectionTitle ?? "section"}…`}
               </p>
               <p className="mt-1 max-w-sm text-center text-xs text-gray-500">
-                {reeditProgress?.message ?? "Rewriting section and refreshing preview"}
+                {fixingFlagged
+                  ? "Polishing sections that failed the pre-submission audit"
+                  : reeditProgress?.message ?? "Rewriting section and refreshing preview"}
               </p>
               <p className="mt-3 text-[10px] text-gray-400">
-                Preview updates automatically when this section finishes
+                Preview updates automatically when finished
               </p>
             </div>
           )}
+
+          <SubmissionChecklistModal
+            open={showChecklist}
+            checklist={audit?.checklist ?? []}
+            fixing={fixingFlagged}
+            onClose={() => setShowChecklist(false)}
+            onFixAll={() => void runFixFlagged()}
+            onPrintAnyway={() => void doPrint()}
+          />
         </div>
 
         <div className="flex items-center justify-between border-t border-gray-100 bg-white px-5 py-3">
@@ -340,26 +571,34 @@ export default function PaperExportModal({
             )}
           </div>
           <div className="flex shrink-0 gap-2">
-            {previewUrl && !reeditActive && (
-              <a
-                href={previewUrl}
-                target="_blank"
-                rel="noreferrer"
+            {(previewHtml || previewUrl) && !busy && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const html =
+                      previewHtml || (await fetchPaperPreviewHtml(activeId, templateId));
+                    const blob = new Blob([html], { type: "text/html" });
+                    window.open(URL.createObjectURL(blob), "_blank", "noopener,noreferrer");
+                  } catch {
+                    /* ignore */
+                  }
+                }}
                 className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50"
               >
                 <Eye className="h-3.5 w-3.5" /> Full preview
-              </a>
+              </button>
             )}
             <button
               type="button"
-              disabled={exporting || !activeId || reeditActive}
+              disabled={exporting || !activeId || busy}
               onClick={handlePrint}
               className="btn-n8n flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm disabled:opacity-50"
             >
               <Printer className="h-4 w-4" />
               {exporting ? "Preparing PDF…" : "Print this paper"}
             </button>
-            {pdfUrl && !reeditActive && (
+            {pdfUrl && !busy && (
               <a
                 href={pdfUrl}
                 className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-700"
