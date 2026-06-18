@@ -1,6 +1,6 @@
 import { Handle, NodeToolbar, Position, useReactFlow } from "@xyflow/react";
 import type { LucideIcon } from "lucide-react";
-import { CheckCircle2, ImageIcon, Loader2, Trash2 } from "lucide-react";
+import { CheckCircle2, Loader2, Trash2 } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 import type { ExecutionStatus, NodeKind } from "../../types/flow";
 import { NODE_THEME } from "./nodeStyles";
@@ -18,7 +18,7 @@ interface NodeShellProps {
   /** Inline rename — updates node label in header */
   editableTitle?: boolean;
   onTitleChange?: (value: string) => void;
-  /** Show image/figure toggle in toolbar */
+  /** @deprecated Figure toggle moved into node body — use FigureIncludeField */
   showFigureToggle?: boolean;
   includeFigure?: boolean;
   onFigureToggle?: (value: boolean) => void;
@@ -39,9 +39,9 @@ export default function NodeShell({
   wide,
   editableTitle,
   onTitleChange,
-  showFigureToggle,
-  includeFigure,
-  onFigureToggle,
+  showFigureToggle: _showFigureToggle,
+  includeFigure: _includeFigure,
+  onFigureToggle: _onFigureToggle,
   executionStatus = "idle",
   highlight = false,
 }: NodeShellProps) {
@@ -60,25 +60,7 @@ export default function NodeShell({
   return (
     <>
       <NodeToolbar isVisible={!!selected} position={Position.Top} offset={10} align="center">
-        <div className="flex items-center gap-1 rounded-lg border border-gray-200 bg-white p-1 shadow-n8n-hover">
-          {showFigureToggle && onFigureToggle && (
-            <button
-              type="button"
-              title="Toggle AI figure for this node"
-              onClick={(e) => {
-                e.stopPropagation();
-                onFigureToggle(!includeFigure);
-              }}
-              className={`flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold transition ${
-                includeFigure
-                  ? "bg-pink-100 text-pink-700 ring-1 ring-pink-300"
-                  : "text-gray-500 hover:bg-gray-100"
-              }`}
-            >
-              <ImageIcon className="h-3 w-3" />
-              {includeFigure ? "Figure ✓" : "Figure"}
-            </button>
-          )}
+        <div className="flex items-center gap-1 rounded-lg border border-gray-200 bg-white p-1.5 shadow-n8n-hover">
           <button
             type="button"
             title="Delete node (or press Delete when not typing)"
@@ -92,7 +74,7 @@ export default function NodeShell({
       </NodeToolbar>
 
       <div
-        className={`n8n-node group ${wide ? "min-w-[300px] max-w-[340px]" : "min-w-[220px]"} ${
+        className={`n8n-node group ${wide ? "min-w-[340px] max-w-[400px]" : "min-w-[248px] max-w-[280px]"} ${
           executionStatus === "running"
             ? "n8n-node-running ring-2 ring-n8n-coral/50"
             : executionStatus === "done"
@@ -117,19 +99,19 @@ export default function NodeShell({
           }}
         />
 
-        <div className="px-3.5 pb-3.5 pt-3">
-          <div className="mb-2.5 flex items-start justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <div className="px-4 pb-4 pt-3">
+          <div className="mb-3 flex items-start justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
               <span
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg shadow-sm"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl shadow-sm"
                 style={{ backgroundColor: theme.accentLight, color: theme.accent }}
               >
-                <Icon className="h-[18px] w-[18px]" strokeWidth={2.2} />
+                <Icon className="h-5 w-5" strokeWidth={2.2} />
               </span>
               <div className="min-w-0 flex-1">
                 {editableTitle && onTitleChange ? (
                   <input
-                    className="nodrag nopan nowheel w-full rounded border border-transparent bg-transparent px-0 text-[13px] font-semibold text-gray-800 outline-none transition hover:border-gray-200 focus:border-indigo-300 focus:bg-white focus:px-1.5 focus:py-0.5"
+                    className="nodrag nopan nowheel w-full rounded border border-transparent bg-transparent px-0 text-sm font-semibold text-gray-800 outline-none transition hover:border-gray-200 focus:border-indigo-300 focus:bg-white focus:px-2 focus:py-1"
                     value={title}
                     placeholder="Node name…"
                     onChange={(e) => onTitleChange(e.target.value)}
@@ -137,10 +119,10 @@ export default function NodeShell({
                     onPointerDown={(e) => e.stopPropagation()}
                   />
                 ) : (
-                  <p className="truncate text-[13px] font-semibold leading-tight text-gray-800">{title}</p>
+                  <p className="truncate text-sm font-semibold leading-tight text-gray-800">{title}</p>
                 )}
                 {subtitle && (
-                  <p className="mt-0.5 text-[10px] font-medium uppercase tracking-wide text-gray-400">{subtitle}</p>
+                  <p className="mt-0.5 text-[11px] font-medium text-gray-400">{subtitle}</p>
                 )}
               </div>
             </div>
@@ -160,7 +142,7 @@ export default function NodeShell({
               {headerRight}
             </div>
           </div>
-          {children && <div className="space-y-2">{children}</div>}
+          {children && <div className="space-y-2.5">{children}</div>}
         </div>
 
         <Handle

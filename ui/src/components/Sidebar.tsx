@@ -1,12 +1,7 @@
 import {
   BookOpen,
-  Download,
-  FileImage,
   FileText,
   GripVertical,
-  Layers,
-  LayoutTemplate,
-  LayoutGrid,
   Plus,
   ScrollText,
   Search,
@@ -21,19 +16,14 @@ import type { FlowNode, NodeKind, NodeTypeMeta, SectionNodeData } from "../types
 
 const ICON_MAP: Record<string, typeof Sparkles> = {
   topic: Sparkles,
-  outline: LayoutTemplate,
   section: FileText,
   bib: BookOpen,
   bibliography: BookOpen,
-  sections: Layers,
-  smart_sections: Layers,
   abstract: ScrollText,
-  image: FileImage,
-  figures: FileImage,
   shield: Shield,
   originality: Shield,
-  export: Download,
-  compile: Download,
+  export: BookOpen,
+  compile: BookOpen,
 };
 
 const SECTION_PRESETS: Array<Pick<SectionNodeData, "title" | "purpose" | "targetWords" | "includeFigure">> = [
@@ -47,13 +37,13 @@ const SECTION_PRESETS: Array<Pick<SectionNodeData, "title" | "purpose" | "target
     title: "Methodology",
     purpose: "Explain methods, data collection, and analytical approach.",
     targetWords: 600,
-    includeFigure: true,
+    includeFigure: false,
   },
   {
     title: "Results",
     purpose: "Present findings with evidence, tables, or figures.",
     targetWords: 600,
-    includeFigure: true,
+    includeFigure: false,
   },
   {
     title: "Limitations",
@@ -63,10 +53,12 @@ const SECTION_PRESETS: Array<Pick<SectionNodeData, "title" | "purpose" | "target
   },
 ];
 
-type SidebarTab = "templates" | "nodes" | "presets";
+type SidebarTab = "workflow" | "nodes" | "presets";
 
 interface SidebarProps {
   nodeTypes: NodeTypeMeta[];
+  hasTopicNode?: boolean;
+  isAdmin?: boolean;
   onAddNode: (type: NodeKind) => void;
   onAddSectionPreset: (preset: (typeof SECTION_PRESETS)[number]) => void;
   onLoadWorkflow: (templateId: string) => void;
@@ -76,24 +68,25 @@ interface SidebarProps {
 
 export default function Sidebar({
   nodeTypes,
+  hasTopicNode = false,
+  isAdmin = false,
   onAddNode,
   onAddSectionPreset,
   onLoadWorkflow,
   estimateLabel,
   onClose,
 }: SidebarProps) {
-  const [workflows, setWorkflows] = useState<WorkflowTemplateMeta[]>([]);
+  const [workflow, setWorkflow] = useState<WorkflowTemplateMeta | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [tab, setTab] = useState<SidebarTab>("templates");
+  const [tab, setTab] = useState<SidebarTab>("workflow");
   const [query, setQuery] = useState("");
 
   useEffect(() => {
-    fetchWorkflowTemplates().then(setWorkflows).catch(() => {});
+    fetchWorkflowTemplates()
+      .then((rows) => setWorkflow(rows[0] ?? null))
+      .catch(() => {});
     fetchSettings().then(setSettings).catch(() => {});
   }, []);
-
-  const linear = workflows.find((w) => w.id === "quality-linear");
-  const others = workflows.filter((w) => w.id !== "quality-linear");
 
   const filteredNodes = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -113,21 +106,16 @@ export default function Sidebar({
     onClose?.();
   };
 
-  const handleLoad = (id: string) => {
-    onLoadWorkflow(id);
-    onClose?.();
-  };
-
   return (
     <aside className="panel flex h-full w-[min(100vw-2rem,280px)] shrink-0 flex-col border-r shadow-panel sm:w-[300px] lg:w-[272px]">
       <div className="panel-header flex items-start justify-between gap-2 px-4 py-3">
         <div className="flex items-center gap-2">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50">
-            <LayoutGrid className="h-4 w-4 text-indigo-600" strokeWidth={2.5} />
+            <GripVertical className="h-4 w-4 text-indigo-600" strokeWidth={2.5} />
           </div>
           <div>
             <h2 className="text-[13px] font-bold text-gray-800">Build panel</h2>
-            <p className="text-[10px] text-gray-400">Templates · nodes · sections</p>
+            <p className="text-[10px] text-gray-400">Linear workflow · add sections</p>
           </div>
         </div>
         {onClose && (
@@ -145,7 +133,7 @@ export default function Sidebar({
       <div className="grid grid-cols-3 gap-1 border-b border-gray-100 p-2">
         {(
           [
-            ["templates", "Templates"],
+            ["workflow", "Workflow"],
             ["nodes", "Nodes"],
             ["presets", "Sections"],
           ] as const
@@ -166,35 +154,34 @@ export default function Sidebar({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {tab === "templates" && (
-          <div className="space-y-1 p-2">
-            {linear && (
-              <button
-                type="button"
-                onClick={() => handleLoad(linear.id)}
-                className="palette-item w-full rounded-lg border border-indigo-200 bg-indigo-50/50 px-2.5 py-2.5 text-left ring-1 ring-indigo-100"
-              >
-                <p className="text-[11px] font-bold text-indigo-900">{linear.name}</p>
-                <p className="mt-0.5 text-[10px] leading-snug text-indigo-700/80">{linear.description}</p>
-                <span className="mt-1.5 inline-block rounded bg-indigo-100 px-1.5 py-0.5 text-[9px] font-semibold text-indigo-700">
-                  Best for first paper
-                </span>
-              </button>
+        {tab === "workflow" && (
+          <div className="space-y-3 p-3">
+            {workflow && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3">
+                <p className="text-[11px] font-bold text-indigo-900">{workflow.name}</p>
+                <p className="mt-1 text-[10px] leading-relaxed text-indigo-800/90">
+                  {workflow.description}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onLoadWorkflow(workflow.id);
+                    onClose?.();
+                  }}
+                  className="mt-3 w-full rounded-lg border border-indigo-200 bg-white py-2 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50"
+                >
+                  Reset to linear template
+                </button>
+              </div>
             )}
-            {others.map((wf) => (
-              <button
-                key={wf.id}
-                type="button"
-                onClick={() => handleLoad(wf.id)}
-                className="palette-item w-full rounded-lg border border-gray-100 bg-white px-2.5 py-2 text-left"
-              >
-                <p className="text-[11px] font-bold text-gray-800">{wf.name}</p>
-                <p className="text-[10px] leading-snug text-gray-500">{wf.description}</p>
-              </button>
-            ))}
-            <p className="px-1 pt-2 text-[10px] leading-relaxed text-gray-400">
-              Loads a ready-made node chain. Connect left → right, then execute.
-            </p>
+            <div className="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5 text-[10px] leading-relaxed text-gray-600">
+              <p className="font-bold text-gray-800">One node = one job</p>
+              <ul className="mt-1.5 list-inside list-disc space-y-1">
+                <li>Topic → Bibliography → your Section nodes → Abstract → Uniqueness → Export</li>
+                <li>Each <strong>Section</strong> node writes exactly one paper chapter</li>
+                <li>Wire left → right in a single chain — no branches</li>
+              </ul>
+            </div>
           </div>
         )}
 
@@ -213,12 +200,19 @@ export default function Sidebar({
             <div className="space-y-1.5">
               {filteredNodes.map((nt) => {
                 const Icon = ICON_MAP[nt.icon] ?? ICON_MAP[nt.type] ?? Plus;
+                const topicTaken = !isAdmin && hasTopicNode && nt.type === "topic";
                 return (
                   <button
                     key={nt.type}
                     type="button"
+                    disabled={topicTaken}
+                    title={
+                      topicTaken
+                        ? "One topic per paper — use Section nodes for more chapters"
+                        : undefined
+                    }
                     onClick={() => handleAddNode(nt.type as NodeKind)}
-                    className="palette-item group flex w-full items-center gap-2.5 rounded-lg border border-gray-100 bg-white px-2.5 py-2 text-left"
+                    className="palette-item group flex w-full items-center gap-2.5 rounded-lg border border-gray-100 bg-white px-2.5 py-2 text-left disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <span
                       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
@@ -228,32 +222,36 @@ export default function Sidebar({
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[12px] font-semibold text-gray-700">{nt.label}</span>
-                      <span className="block text-[9px] text-gray-400">Tap to add</span>
+                      <span className="block text-[9px] text-gray-400">
+                        {topicTaken ? "Already on canvas" : "Tap to add to canvas"}
+                      </span>
                     </span>
                     <Plus className="h-3.5 w-3.5 shrink-0 text-gray-300 group-hover:text-n8n-coral" />
                   </button>
                 );
               })}
-              {filteredNodes.length === 0 && (
-                <p className="py-4 text-center text-[11px] text-gray-400">No nodes match your search.</p>
-              )}
             </div>
           </div>
         )}
 
         {tab === "presets" && (
-          <div className="grid grid-cols-1 gap-1.5 p-2 sm:grid-cols-2 lg:grid-cols-1">
-            {SECTION_PRESETS.map((preset) => (
-              <button
-                key={preset.title}
-                type="button"
-                onClick={() => handlePreset(preset)}
-                className="rounded-lg border border-gray-100 bg-white px-2.5 py-2 text-left hover:border-indigo-200 hover:bg-indigo-50/50"
-              >
-                <p className="text-[11px] font-bold text-gray-800">+ {preset.title}</p>
-                <p className="mt-0.5 line-clamp-2 text-[9px] leading-snug text-gray-500">{preset.purpose}</p>
-              </button>
-            ))}
+          <div className="space-y-2 p-2">
+            <p className="px-1 text-[10px] text-gray-500">
+              Adds a Section node — one chapter per node. Insert it in the chain between Bibliography and Abstract.
+            </p>
+            <div className="grid grid-cols-1 gap-1.5">
+              {SECTION_PRESETS.map((preset) => (
+                <button
+                  key={preset.title}
+                  type="button"
+                  onClick={() => handlePreset(preset)}
+                  className="rounded-lg border border-gray-100 bg-white px-2.5 py-2 text-left hover:border-indigo-200 hover:bg-indigo-50/50"
+                >
+                  <p className="text-[11px] font-bold text-gray-800">+ {preset.title}</p>
+                  <p className="mt-0.5 line-clamp-2 text-[9px] leading-snug text-gray-500">{preset.purpose}</p>
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </div>

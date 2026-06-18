@@ -19,10 +19,10 @@ export default function WelcomeGuide({ topicEmpty, onLoadLinear }: WelcomeGuideP
   };
 
   const steps = [
-    { icon: Pencil, text: "Enter topic + author names/emails in the first node" },
-    { icon: BookOpen, text: "Pick a quality workflow or use Simple Linear" },
-    { icon: ArrowRight, text: "Execute — quality review takes time, that’s expected" },
-    { icon: Printer, text: "Preview, re-edit sections, then choose a print layout" },
+    { icon: Pencil, text: "Enter topic + authors in the first node" },
+    { icon: BookOpen, text: "Each Section node = one chapter — wire left → right" },
+    { icon: ArrowRight, text: "Execute — one linear chain, no branches" },
+    { icon: Printer, text: "Preview, re-edit sections, then print" },
   ];
 
   return (
@@ -67,7 +67,7 @@ export default function WelcomeGuide({ topicEmpty, onLoadLinear }: WelcomeGuideP
             }}
             className="btn-n8n flex-1 rounded-lg py-2 text-xs"
           >
-            Start with Simple Linear
+            Start linear workflow
           </button>
           <button
             type="button"

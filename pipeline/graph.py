@@ -14,6 +14,7 @@ from agents.reviewer import Reviewer
 from core.authors import format_authors_markdown
 from core.config import settings
 from core.llm import build_judge_llm, build_writer_llm
+from core.markdown_util import strip_leading_section_heading
 from core.sections import plan_from_state
 from core.state import PaperState
 
@@ -31,11 +32,13 @@ def compile_paper(state: PaperState) -> dict:
             lines += [f"*{domain.title()}*", ""]
 
     if abstract := state.get("abstract"):
-        lines += ["## Abstract", "", abstract, ""]
+        body = strip_leading_section_heading(abstract, "Abstract")
+        lines += ["## Abstract", "", body, ""]
 
     for spec in plan_from_state(state):
         if text := (state.get("section_contents") or {}).get(spec.id):
-            lines += [f"## {spec.title}", "", text, ""]
+            body = strip_leading_section_heading(text, spec.title)
+            lines += [f"## {spec.title}", "", body, ""]
 
     if refs := state.get("references"):
         lines += ["## References", "", refs, ""]

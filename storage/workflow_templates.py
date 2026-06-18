@@ -1,15 +1,17 @@
-"""Quality-focused workflow presets for the visual editor."""
+"""Single linear workflow preset — one section node = one paper chapter."""
 
 from __future__ import annotations
 
 from typing import Any
 
+LINEAR_WORKFLOW_ID = "quality-linear"
+
 _TAIL_NODES = [
-    {"id": "abstract-1", "type": "abstract", "position": {"x": 1580, "y": 280},
+    {"id": "abstract-1", "type": "abstract", "position": {"x": 3180, "y": 260},
      "data": {"label": "Abstract"}},
-    {"id": "orig-1", "type": "originality", "position": {"x": 1940, "y": 280},
+    {"id": "orig-1", "type": "originality", "position": {"x": 3540, "y": 260},
      "data": {"label": "Uniqueness Pass"}},
-    {"id": "compile-1", "type": "compile", "position": {"x": 2300, "y": 280},
+    {"id": "compile-1", "type": "compile", "position": {"x": 3900, "y": 260},
      "data": {"label": "Export PDF"}},
 ]
 
@@ -18,251 +20,81 @@ _TAIL_EDGES = [
     {"id": "e-orig-comp", "source": "orig-1", "target": "compile-1"},
 ]
 
+# Topic → Bibliography → one Section node per chapter → Abstract → Uniqueness → Compile
+_LINEAR_NODES: list[dict] = [
+    {"id": "topic-1", "type": "topic", "position": {"x": 60, "y": 260},
+     "data": {"label": "Research Topic", "topic": "",
+              "authors": [{"name": "", "email": ""}]}},
+    {"id": "bib-1", "type": "bibliography", "position": {"x": 420, "y": 260},
+     "data": {"label": "Bibliography"}},
+    {"id": "s-intro", "type": "section", "position": {"x": 780, "y": 260},
+     "data": {"label": "Introduction", "title": "Introduction",
+              "purpose": "Motivate the problem, survey context, and state the thesis.",
+              "includeFigure": False, "figurePrompt": "", "targetWords": 600}},
+    {"id": "s-related", "type": "section", "position": {"x": 1140, "y": 260},
+     "data": {"label": "Related Work", "title": "Related Work",
+              "purpose": "Critically review prior literature and identify the research gap.",
+              "includeFigure": False, "figurePrompt": "", "targetWords": 550}},
+    {"id": "s-method", "type": "section", "position": {"x": 1500, "y": 260},
+     "data": {"label": "Methodology", "title": "Methodology",
+              "purpose": "Explain methods, data, and analytical framework.",
+              "includeFigure": False, "figurePrompt": "", "targetWords": 600}},
+    {"id": "s-results", "type": "section", "position": {"x": 1860, "y": 260},
+     "data": {"label": "Results", "title": "Results",
+              "purpose": "Present findings with evidence and analysis.",
+              "includeFigure": False, "figurePrompt": "", "targetWords": 600}},
+    {"id": "s-discuss", "type": "section", "position": {"x": 2220, "y": 260},
+     "data": {"label": "Discussion", "title": "Discussion",
+              "purpose": "Interpret results, limitations, and implications.",
+              "includeFigure": False, "figurePrompt": "", "targetWords": 550}},
+    *_TAIL_NODES,
+]
 
-def _wf(
-    wf_id: str,
-    name: str,
-    description: str,
-    domain: str,
-    body_nodes: list[dict],
-    body_edges: list[dict],
-    last_section_id: str,
-) -> dict[str, Any]:
-    return {
-        "id": wf_id,
-        "name": name,
-        "description": description,
-        "domain": domain,
-        "nodes": body_nodes + _TAIL_NODES,
-        "edges": body_edges + [
-            {"id": f"e-to-abs-{wf_id}", "source": last_section_id, "target": "abstract-1"},
-            *_TAIL_EDGES,
-        ],
-    }
-
+_LINEAR_EDGES: list[dict] = [
+    {"id": "e1", "source": "topic-1", "target": "bib-1"},
+    {"id": "e2", "source": "bib-1", "target": "s-intro"},
+    {"id": "e3", "source": "s-intro", "target": "s-related"},
+    {"id": "e4", "source": "s-related", "target": "s-method"},
+    {"id": "e5", "source": "s-method", "target": "s-results"},
+    {"id": "e6", "source": "s-results", "target": "s-discuss"},
+    {"id": "e7", "source": "s-discuss", "target": "abstract-1"},
+    *_TAIL_EDGES,
+]
 
 WORKFLOW_TEMPLATES: dict[str, dict[str, Any]] = {
-    "quality-imrad": _wf(
-        "quality-imrad",
-        "Quality IMRaD",
-        "Full review pipeline — Introduction through Discussion with strict uniqueness pass.",
-        "general",
-        [
-            {"id": "topic-1", "type": "topic", "position": {"x": 60, "y": 240},
-             "data": {"label": "Research Topic", "topic": "",
-                      "authors": [{"name": "", "email": ""}]}},
-            {"id": "outline-1", "type": "outline", "position": {"x": 320, "y": 240},
-             "data": {"label": "Smart Outline"}},
-            {"id": "bib-1", "type": "bibliography", "position": {"x": 580, "y": 140},
-             "data": {"label": "Bibliography"}},
-            {"id": "s-intro", "type": "section", "position": {"x": 580, "y": 280},
-             "data": {"label": "Introduction", "title": "Introduction",
-                      "purpose": "Motivate the problem, survey context, and state the thesis clearly.",
-                      "includeFigure": False, "targetWords": 600}},
-            {"id": "s-related", "type": "section", "position": {"x": 860, "y": 180},
-             "data": {"label": "Related Work", "title": "Related Work",
-                      "purpose": "Critically review prior literature and identify the research gap.",
-                      "includeFigure": False, "targetWords": 550}},
-            {"id": "s-method", "type": "section", "position": {"x": 860, "y": 320},
-             "data": {"label": "Methodology", "title": "Methodology",
-                      "purpose": "Explain methods, data, and analytical framework in detail.",
-                      "includeFigure": True, "targetWords": 600}},
-            {"id": "s-results", "type": "section", "position": {"x": 1140, "y": 240},
-             "data": {"label": "Results", "title": "Results",
-                      "purpose": "Present findings with rigorous analysis and evidence.",
-                      "includeFigure": True, "targetWords": 600}},
-            {"id": "s-discuss", "type": "section", "position": {"x": 1140, "y": 400},
-             "data": {"label": "Discussion", "title": "Discussion",
-                      "purpose": "Interpret results, limitations, and implications.",
-                      "includeFigure": False, "targetWords": 550}},
-        ],
-        [
-            {"id": "e1", "source": "topic-1", "target": "outline-1"},
-            {"id": "e2", "source": "outline-1", "target": "bib-1"},
-            {"id": "e3", "source": "outline-1", "target": "s-intro"},
-            {"id": "e4", "source": "bib-1", "target": "s-related"},
-            {"id": "e5", "source": "s-intro", "target": "s-related"},
-            {"id": "e6", "source": "s-related", "target": "s-method"},
-            {"id": "e7", "source": "s-method", "target": "s-results"},
-            {"id": "e8", "source": "s-results", "target": "s-discuss"},
-        ],
-        "s-discuss",
-    ),
-    "architecture-research": _wf(
-        "architecture-research",
-        "Architecture Research",
-        "Site analysis, design framework, case studies — figure-ready sections.",
-        "architecture",
-        [
-            {"id": "topic-1", "type": "topic", "position": {"x": 60, "y": 260},
-             "data": {"label": "Research Topic", "topic": "",
-                      "authors": [{"name": "", "email": ""}]}},
-            {"id": "outline-1", "type": "outline", "position": {"x": 300, "y": 260},
-             "data": {"label": "Smart Outline"}},
-            {"id": "bib-1", "type": "bibliography", "position": {"x": 540, "y": 160},
-             "data": {"label": "Bibliography"}},
-            {"id": "s-context", "type": "section", "position": {"x": 540, "y": 300},
-             "data": {"label": "Urban Context", "title": "Urban Context and Site Analysis",
-                      "purpose": "Frame climatic, cultural, and spatial conditions of the site.",
-                      "includeFigure": True, "targetWords": 550}},
-            {"id": "s-framework", "type": "section", "position": {"x": 820, "y": 220},
-             "data": {"label": "Design Framework", "title": "Design Framework",
-                      "purpose": "Present the conceptual and technical design strategy.",
-                      "includeFigure": True, "targetWords": 600}},
-            {"id": "s-case", "type": "section", "position": {"x": 820, "y": 380},
-             "data": {"label": "Case Studies", "title": "Case Study Comparison",
-                      "purpose": "Compare precedent projects and extract design lessons.",
-                      "includeFigure": True, "targetWords": 600}},
-            {"id": "s-sustain", "type": "section", "position": {"x": 1100, "y": 300},
-             "data": {"label": "Sustainability", "title": "Sustainability Performance",
-                      "purpose": "Evaluate environmental and social performance outcomes.",
-                      "includeFigure": True, "targetWords": 550}},
-        ],
-        [
-            {"id": "e1", "source": "topic-1", "target": "outline-1"},
-            {"id": "e2", "source": "outline-1", "target": "bib-1"},
-            {"id": "e3", "source": "outline-1", "target": "s-context"},
-            {"id": "e4", "source": "bib-1", "target": "s-framework"},
-            {"id": "e5", "source": "s-context", "target": "s-framework"},
-            {"id": "e6", "source": "s-framework", "target": "s-case"},
-            {"id": "e7", "source": "s-case", "target": "s-sustain"},
-        ],
-        "s-sustain",
-    ),
-    "cs-empirical": _wf(
-        "cs-empirical",
-        "CS Empirical Study",
-        "Problem → method → experiments with full citation review.",
-        "computer science",
-        [
-            {"id": "topic-1", "type": "topic", "position": {"x": 60, "y": 240},
-             "data": {"label": "Research Topic", "topic": "",
-                      "authors": [{"name": "", "email": ""}]}},
-            {"id": "outline-1", "type": "outline", "position": {"x": 300, "y": 240},
-             "data": {"label": "Smart Outline"}},
-            {"id": "bib-1", "type": "bibliography", "position": {"x": 540, "y": 140},
-             "data": {"label": "Bibliography"}},
-            {"id": "s-problem", "type": "section", "position": {"x": 540, "y": 280},
-             "data": {"label": "Problem", "title": "Problem Formulation",
-                      "purpose": "Define the technical problem and evaluation criteria.",
-                      "includeFigure": False, "targetWords": 500}},
-            {"id": "s-related", "type": "section", "position": {"x": 800, "y": 200},
-             "data": {"label": "Related Work", "title": "Related Work",
-                      "purpose": "Survey prior algorithms and systems; position this contribution.",
-                      "includeFigure": False, "targetWords": 550}},
-            {"id": "s-method", "type": "section", "position": {"x": 800, "y": 340},
-             "data": {"label": "Method", "title": "Method",
-                      "purpose": "Describe architecture, algorithms, and implementation.",
-                      "includeFigure": True, "targetWords": 600}},
-            {"id": "s-experiments", "type": "section", "position": {"x": 1060, "y": 260},
-             "data": {"label": "Experiments", "title": "Experiments",
-                      "purpose": "Report datasets, baselines, metrics, and empirical results.",
-                      "includeFigure": True, "targetWords": 650}},
-        ],
-        [
-            {"id": "e1", "source": "topic-1", "target": "outline-1"},
-            {"id": "e2", "source": "outline-1", "target": "bib-1"},
-            {"id": "e3", "source": "outline-1", "target": "s-problem"},
-            {"id": "e4", "source": "bib-1", "target": "s-related"},
-            {"id": "e5", "source": "s-problem", "target": "s-related"},
-            {"id": "e6", "source": "s-related", "target": "s-method"},
-            {"id": "e7", "source": "s-method", "target": "s-experiments"},
-        ],
-        "s-experiments",
-    ),
-    "humanities-essay": _wf(
-        "humanities-essay",
-        "Humanities Essay",
-        "Theoretical lens, argument, and close reading — quality prose focus.",
-        "humanities",
-        [
-            {"id": "topic-1", "type": "topic", "position": {"x": 60, "y": 250},
-             "data": {"label": "Research Topic", "topic": "",
-                      "authors": [{"name": "", "email": ""}]}},
-            {"id": "outline-1", "type": "outline", "position": {"x": 300, "y": 250},
-             "data": {"label": "Smart Outline"}},
-            {"id": "bib-1", "type": "bibliography", "position": {"x": 540, "y": 150},
-             "data": {"label": "Bibliography"}},
-            {"id": "s-intro", "type": "section", "position": {"x": 540, "y": 300},
-             "data": {"label": "Introduction", "title": "Introduction",
-                      "purpose": "Open the inquiry and state the central argument.",
-                      "includeFigure": False, "targetWords": 550}},
-            {"id": "s-theory", "type": "section", "position": {"x": 800, "y": 200},
-             "data": {"label": "Theoretical Lens", "title": "Theoretical Framework",
-                      "purpose": "Establish the conceptual vocabulary and scholarly tradition.",
-                      "includeFigure": False, "targetWords": 600}},
-            {"id": "s-analysis", "type": "section", "position": {"x": 800, "y": 360},
-             "data": {"label": "Analysis", "title": "Analysis and Close Reading",
-                      "purpose": "Develop the argument through sustained textual or case analysis.",
-                      "includeFigure": False, "targetWords": 650}},
-            {"id": "s-conclusion", "type": "section", "position": {"x": 1060, "y": 280},
-             "data": {"label": "Conclusion", "title": "Conclusion",
-                      "purpose": "Synthesise findings and broader implications.",
-                      "includeFigure": False, "targetWords": 450}},
-        ],
-        [
-            {"id": "e1", "source": "topic-1", "target": "outline-1"},
-            {"id": "e2", "source": "outline-1", "target": "bib-1"},
-            {"id": "e3", "source": "outline-1", "target": "s-intro"},
-            {"id": "e4", "source": "bib-1", "target": "s-theory"},
-            {"id": "e5", "source": "s-intro", "target": "s-theory"},
-            {"id": "e6", "source": "s-theory", "target": "s-analysis"},
-            {"id": "e7", "source": "s-analysis", "target": "s-conclusion"},
-        ],
-        "s-conclusion",
-    ),
-    "quality-linear": {
-        "id": "quality-linear",
-        "name": "Simple Linear",
-        "description": "Straight-line quality pipeline — easiest to read on the canvas.",
+    LINEAR_WORKFLOW_ID: {
+        "id": LINEAR_WORKFLOW_ID,
+        "name": "Linear paper workflow",
+        "description": "One topic, one chain left → right. Each Section node = one chapter in the paper.",
         "domain": "general",
-        "nodes": [
-            {"id": "topic-1", "type": "topic", "position": {"x": 60, "y": 260},
-             "data": {"label": "Research Topic", "topic": "",
-                      "authors": [{"name": "", "email": ""}]}},
-            {"id": "outline-1", "type": "outline", "position": {"x": 400, "y": 260},
-             "data": {"label": "Smart Outline"}},
-            {"id": "bib-1", "type": "bibliography", "position": {"x": 740, "y": 260},
-             "data": {"label": "Bibliography"}},
-            {"id": "s-intro", "type": "section", "position": {"x": 1100, "y": 260},
-             "data": {"label": "Introduction", "title": "Introduction",
-                      "purpose": "Motivate the problem, survey context, and state the thesis.",
-                      "includeFigure": False, "targetWords": 600}},
-            {"id": "s-body", "type": "section", "position": {"x": 1500, "y": 260},
-             "data": {"label": "Main Body", "title": "Analysis",
-                      "purpose": "Develop the core argument with evidence and citations.",
-                      "includeFigure": False, "targetWords": 650}},
-            {"id": "s-discuss", "type": "section", "position": {"x": 1900, "y": 260},
-             "data": {"label": "Discussion", "title": "Discussion",
-                      "purpose": "Interpret findings, limitations, and implications.",
-                      "includeFigure": False, "targetWords": 550}},
-            *_TAIL_NODES,
-        ],
-        "edges": [
-            {"id": "e1", "source": "topic-1", "target": "outline-1"},
-            {"id": "e2", "source": "outline-1", "target": "bib-1"},
-            {"id": "e3", "source": "bib-1", "target": "s-intro"},
-            {"id": "e4", "source": "s-intro", "target": "s-body"},
-            {"id": "e5", "source": "s-body", "target": "s-discuss"},
-            {"id": "e6", "source": "s-discuss", "target": "abstract-1"},
-            *_TAIL_EDGES,
-        ],
+        "nodes": _LINEAR_NODES,
+        "edges": _LINEAR_EDGES,
     },
 }
 
 
 def list_workflow_templates() -> list[dict]:
+    t = WORKFLOW_TEMPLATES[LINEAR_WORKFLOW_ID]
     return [
-        {"id": t["id"], "name": t["name"], "description": t["description"], "domain": t["domain"]}
-        for t in WORKFLOW_TEMPLATES.values()
+        {
+            "id": t["id"],
+            "name": t["name"],
+            "description": t["description"],
+            "domain": t["domain"],
+        }
     ]
 
 
 def get_workflow_template(template_id: str) -> dict:
-    tid = template_id if template_id in WORKFLOW_TEMPLATES else "quality-imrad"
+    tid = LINEAR_WORKFLOW_ID if template_id not in WORKFLOW_TEMPLATES else template_id
     t = WORKFLOW_TEMPLATES[tid]
     return {
         "nodes": t["nodes"],
         "edges": t["edges"],
-        "meta": {"id": t["id"], "name": t["name"], "description": t["description"], "domain": t["domain"]},
+        "meta": {
+            "id": t["id"],
+            "name": t["name"],
+            "description": t["description"],
+            "domain": t["domain"],
+        },
     }

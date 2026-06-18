@@ -1,5 +1,4 @@
-import { Copy, Gift, IndianRupee, Users, X } from "lucide-react";
-import { useState } from "react";
+import { Gift, IndianRupee, Users, X } from "lucide-react";
 import type { ReferralProgramInfo } from "../api/client";
 
 export default function ShareReferralModal({
@@ -9,15 +8,7 @@ export default function ShareReferralModal({
   referral: ReferralProgramInfo;
   onClose: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
   const p = referral.program;
-
-  const copy = async () => {
-    if (!referral.share_code) return;
-    await navigator.clipboard.writeText(referral.share_code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
@@ -37,21 +28,12 @@ export default function ShareReferralModal({
           </button>
         </div>
 
-        <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-4">
+        <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-4">
           <p className="mb-2 text-[10px] font-semibold uppercase text-indigo-700">Your share code</p>
-          <div className="flex flex-wrap items-center gap-2">
-            <code className="break-all rounded-lg bg-white px-3 py-2 font-mono text-[11px] text-gray-800">
-              {referral.share_code || "Generating…"}
-            </code>
-            <button
-              type="button"
-              onClick={copy}
-              className="flex items-center gap-1 rounded-lg border bg-white px-3 py-2 text-xs font-semibold text-indigo-600"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              {copied ? "Copied!" : "Copy"}
-            </button>
-          </div>
+          <code className="block break-all rounded-lg bg-white px-3 py-2 font-mono text-[11px] text-gray-800">
+            {referral.share_code || "Generating…"}
+          </code>
+          <p className="mt-2 text-[10px] text-gray-500">Friends type this code manually when running a paper.</p>
         </div>
 
         <div className="mt-4 grid grid-cols-2 gap-3 text-xs">

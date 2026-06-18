@@ -69,6 +69,7 @@ export default function PaperExportModal({
   const [fixingFlagged, setFixingFlagged] = useState(false);
   const [showHighlights, setShowHighlights] = useState(true);
   const [showChecklist, setShowChecklist] = useState(false);
+  const [previewLayout, setPreviewLayout] = useState<"spread" | "single">("spread");
 
   const reeditActive = Boolean(reeditProgress?.active);
   const busy = reeditActive || fixingFlagged;
@@ -156,7 +157,11 @@ export default function PaperExportModal({
     let cancelled = false;
     setPreviewLoading(true);
     setPreviewError(null);
-    fetchPaperPreviewHtml(activeId, templateId, { useJob: true, highlights: showHighlights })
+    fetchPaperPreviewHtml(activeId, templateId, {
+      useJob: true,
+      highlights: showHighlights,
+      layout: previewLayout,
+    })
       .then((html) => {
         if (cancelled) return;
         setPreviewHtml(html);
@@ -165,7 +170,11 @@ export default function PaperExportModal({
       .catch(async (err) => {
         if (cancelled) return;
         try {
-          const html = await fetchPaperPreviewHtml(activeId, templateId, { useJob: false });
+          const html = await fetchPaperPreviewHtml(activeId, templateId, {
+            useJob: false,
+            highlights: showHighlights,
+            layout: previewLayout,
+          });
           if (cancelled) return;
           setPreviewHtml(html);
           setPreviewUrl("");
@@ -183,7 +192,7 @@ export default function PaperExportModal({
     return () => {
       cancelled = true;
     };
-  }, [activeId, templateId, revision, previewNonce, showHighlights]);
+  }, [activeId, templateId, revision, previewNonce, showHighlights, previewLayout]);
 
   const runFixFlagged = useCallback(async () => {
     if (!activeId || busy) return;
@@ -477,6 +486,40 @@ export default function PaperExportModal({
         </div>
 
         <div className="relative min-h-0 flex-1 bg-gray-100">
+          {activeId && (
+            <div className="absolute left-3 top-3 z-10 flex gap-1 rounded-lg border border-gray-200 bg-white p-0.5 shadow-sm">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setPreviewLayout("spread");
+                  setPreviewNonce((n) => n + 1);
+                }}
+                className={`rounded-md px-2.5 py-1 text-[10px] font-semibold ${
+                  previewLayout === "spread"
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-gray-500 hover:bg-gray-50"
+                }`}
+              >
+                Split page
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setPreviewLayout("single");
+                  setPreviewNonce((n) => n + 1);
+                }}
+                className={`rounded-md px-2.5 py-1 text-[10px] font-semibold ${
+                  previewLayout === "single"
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-gray-500 hover:bg-gray-50"
+                }`}
+              >
+                Full page
+              </button>
+            </div>
+          )}
           {activeId && audit && (audit.highlights.length > 0 || audit.severe_highlights.length > 0) && (
             <div className="absolute right-3 top-3 z-10">
               <button

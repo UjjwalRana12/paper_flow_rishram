@@ -21,6 +21,7 @@ import "@xyflow/react/dist/base.css";
 import { Link2Off, Loader2, Menu, Play, Printer, Redo2, Trash2, Undo2, Workflow, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MobileBottomBar from "./MobileBottomBar";
+import ActiveRunStrip from "./ActiveRunStrip";
 import StudioSteps, { type StudioStep } from "./StudioSteps";
 import {
   fetchNodeTypes,
@@ -28,12 +29,14 @@ import {
   fetchTemplate,
   fetchWorkflowTemplate,
   fetchJob,
+  fetchJobHistory,
   loadSharedWorkflow,
   reeditSection,
   resumeJob,
   startRun,
   subscribeJobEvents,
   type AppSettings,
+  type JobHistoryItem,
   type ReeditMode,
 } from "../api/client";
 import { duplicateWorkflow } from "../utils/duplicateWorkflow";
@@ -49,6 +52,13 @@ import QualityBadge from "./QualityBadge";
 import UserMenu from "./UserMenu";
 import WelcomeGuide from "./WelcomeGuide";
 import { estimateRun } from "../utils/runEstimate";
+import { getStoredJobId, setStoredJobId, syncJobUrl } from "../utils/activeJobStorage";
+import {
+  getStoredActiveRunId,
+  isActiveRunStatus,
+  setStoredActiveRunId,
+} from "../utils/activeRunStorage";
+import { loadWorkflowDraft, saveWorkflowDraft, clearWorkflowDraft } from "../utils/workflowDraft";
 import type {
   FlowEdge,
   FlowNode,
@@ -147,7 +157,7 @@ function FitViewOnce({ ready }: { ready: boolean }) {
 }
 
 function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
-  const { user, profile, refreshProfile, isAdmin } = useAuth();
+  const { user, profile, pricing, refreshProfile, isAdmin } = useAuth();
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<FlowEdge>([]);
   const [palette, setPalette] = useState<Awaited<ReturnType<typeof fetchNodeTypes>>>([]);
@@ -168,6 +178,8 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   const [currentStage, setCurrentStage] = useState<string | undefined>();
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
   const [runHint, setRunHint] = useState<string | null>(null);
+  const [jobHistory, setJobHistory] = useState<JobHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [notifyEmail, setNotifyEmail] = useState("");
   const [referralCode, setReferralCode] = useState("");
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
@@ -183,7 +195,14 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     (wfNodes: FlowNode[], wfEdges: FlowEdge[], opts?: { saveHistory?: boolean; clearHistory?: boolean; force?: boolean }) => void
   >(() => {});
   const linkNodesToJobRef = useRef<(job: JobStatus) => void>(() => {});
+  const attachToJobRef = useRef<
+    (jobId: string, options?: { restoreCanvas?: boolean; initialReconnect?: boolean }) => void
+  >(() => {});
+  const viewingJobIdRef = useRef<string | null>(null);
+  const liveRunIdRef = useRef<string | null>(null);
+  const sseCleanupRef = useRef<(() => void) | null>(null);
   const selectionSpreadKey = useRef("");
+  const [viewingJobId, setViewingJobId] = useState<string | null>(null);
   const [canvasReady, setCanvasReady] = useState(false);
 
   paperCompletedRef.current = paperCompleted;
@@ -334,6 +353,10 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
 
   const onJobCompleted = useCallback(
     (j: JobStatus, opts?: { fromReedit?: boolean }) => {
+      if (liveRunIdRef.current === j.id) {
+        liveRunIdRef.current = null;
+        setStoredActiveRunId(null);
+      }
       setJob(j);
       setRunning(false);
       setRunStartedAt(null);
@@ -481,11 +504,11 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     setNodes((nds) =>
       nds.map((n) =>
         n.type === "topic"
-          ? { ...n, data: { ...n.data, topicLocked: paperCompleted } }
+          ? { ...n, data: { ...n.data, topicLocked: running } }
           : n,
       ),
     );
-  }, [paperCompleted, setNodes]);
+  }, [running, setNodes]);
 
   useEffect(() => {
     if (!job?.reedit_limits) return;
@@ -533,9 +556,18 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   }, [paperCompleted, setNodes]);
 
   useEffect(() => {
+    if (!canvasReady || nodes.length === 0) return;
+    const topicNode = nodes.find((n) => n.type === "topic");
+    const topic = String((topicNode?.data as { topic?: string })?.topic ?? "").trim();
+    const timer = window.setTimeout(() => {
+      saveWorkflowDraft(nodes, edges, { jobId: lastJobId, topic: topic || null });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [nodes, edges, canvasReady, lastJobId]);
+
+  useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const shareId = params.get("share");
-    const openJob = params.get("job");
 
     let cancelled = false;
 
@@ -563,27 +595,31 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
           });
         }
       } else {
-        applyWorkflowRef.current(tpl.nodes as FlowNode[], tpl.edges as FlowEdge[], {
-          saveHistory: false,
-          clearHistory: true,
-        });
+        const draft = loadWorkflowDraft();
+        if (draft?.nodes?.length) {
+          applyWorkflowRef.current(draft.nodes as FlowNode[], draft.edges as FlowEdge[], {
+            saveHistory: false,
+            clearHistory: true,
+          });
+          if (draft.jobId) setLastJobId(draft.jobId);
+        } else {
+          applyWorkflowRef.current(tpl.nodes as FlowNode[], tpl.edges as FlowEdge[], {
+            saveHistory: false,
+            clearHistory: true,
+          });
+        }
       }
       setCanvasReady(true);
 
+      const openJob = params.get("job") || getStoredJobId();
       if (openJob) {
-        setLastJobId(openJob);
-        setShowExport(true);
-        fetchJob(openJob)
-          .then((j) => {
-            if (cancelled) return;
-            setJob(j);
-            if (j.status === "completed") {
-              setPaperCompleted(true);
-              linkNodesToJobRef.current(j);
-            }
-          })
-          .catch(() => {});
+        attachToJobRef.current(openJob, { restoreCanvas: true, initialReconnect: true });
       }
+      fetchJobHistory()
+        .then((rows) => {
+          if (!cancelled) setJobHistory(rows);
+        })
+        .catch(() => {});
     };
 
     loadInitial().catch(() => {});
@@ -737,6 +773,15 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
 
   const onAddNode = useCallback(
     (type: NodeKind) => {
+      if (
+        !isAdmin &&
+        type === "topic" &&
+        nodesRef.current.some((n) => n.type === "topic")
+      ) {
+        setRunHint("One paper = one topic. Add Section nodes for each chapter.");
+        setShowPanel(false);
+        return;
+      }
       if (paperCompleted && type === "topic") {
         setRunHint("Topic is locked for this paper. Use Start new paper for a different topic.");
         setShowPanel(true);
@@ -751,7 +796,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
         { id, type, position: { x, y }, data: defaultDataForType(type) },
       ]);
     },
-    [setNodes, saveHistory, paperCompleted],
+    [setNodes, saveHistory, paperCompleted, isAdmin],
   );
 
   const onAddSectionPreset = useCallback(
@@ -791,32 +836,190 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     [setNodes],
   );
 
+  const refreshJobHistory = useCallback(() => {
+    setHistoryLoading(true);
+    return fetchJobHistory()
+      .then((rows) => {
+        setJobHistory(rows);
+        return rows;
+      })
+      .catch(() => {
+        setJobHistory([]);
+        return [] as JobHistoryItem[];
+      })
+      .finally(() => setHistoryLoading(false));
+  }, []);
+
+  const stopLiveSubscription = useCallback(() => {
+    sseCleanupRef.current?.();
+    sseCleanupRef.current = null;
+  }, []);
+
   const subscribeToJob = useCallback(
     (jobId: string) => {
+      if (liveRunIdRef.current === jobId && sseCleanupRef.current) {
+        return;
+      }
+      stopLiveSubscription();
+      liveRunIdRef.current = jobId;
+      setStoredActiveRunId(jobId);
+
       let lastJobFetch = 0;
-      subscribeJobEvents(
+      sseCleanupRef.current = subscribeJobEvents(
         jobId,
         (ev) => {
-          handleExecutionEvent(ev);
-          const now = Date.now();
-          if (now - lastJobFetch > 2000) {
-            lastJobFetch = now;
-            fetchJob(jobId).then(setJob).catch(() => {});
+          if (viewingJobIdRef.current === jobId) {
+            handleExecutionEvent(ev);
+            const now = Date.now();
+            if (now - lastJobFetch > 2000) {
+              lastJobFetch = now;
+              fetchJob(jobId).then(setJob).catch(() => {});
+            }
           }
+          refreshJobHistory();
         },
-        () => fetchJob(jobId).then(onJobCompleted),
+        () => {
+          if (liveRunIdRef.current === jobId) {
+            liveRunIdRef.current = null;
+            setStoredActiveRunId(null);
+          }
+          fetchJob(jobId).then((j) => {
+            if (viewingJobIdRef.current === jobId) {
+              onJobCompleted(j);
+            } else {
+              refreshJobHistory();
+            }
+          });
+        },
       );
-      fetchJob(jobId).then(setJob).catch(() => {});
+      if (viewingJobIdRef.current === jobId) {
+        fetchJob(jobId).then(setJob).catch(() => {});
+      }
     },
-    [handleExecutionEvent, onJobCompleted],
+    [handleExecutionEvent, onJobCompleted, refreshJobHistory, stopLiveSubscription],
   );
 
-  const onRun = useCallback(async () => {
-    if (paperCompleted) {
-      setRunHint("Paper already generated. Re-edit sections below, or click Start new paper.");
+  const attachToJob = useCallback(
+    async (
+      jobId: string,
+      options?: { restoreCanvas?: boolean; initialReconnect?: boolean },
+    ) => {
+      const restoreCanvas = options?.restoreCanvas ?? false;
+      const initialReconnect = options?.initialReconnect ?? false;
       setShowPanel(true);
-      return;
-    }
+      setRunHint(null);
+      try {
+        const j = await fetchJob(jobId);
+        const parentId = jobId.replace(/-(re|fix)-.*$/, "") || jobId;
+        setLastJobId(parentId);
+        setViewingJobId(parentId);
+        viewingJobIdRef.current = parentId;
+        setJob(j);
+        setStoredJobId(parentId);
+        syncJobUrl(parentId);
+
+        const draft = loadWorkflowDraft();
+        let shouldRestoreCanvas = false;
+        if (restoreCanvas && j.flow_nodes && j.flow_nodes.length > 0) {
+          if (initialReconnect) {
+            shouldRestoreCanvas = !draft?.nodes?.length;
+          } else {
+            shouldRestoreCanvas = true;
+          }
+        }
+
+        if (shouldRestoreCanvas) {
+          applyWorkflowRef.current(
+            j.flow_nodes as FlowNode[],
+            (j.flow_edges ?? []) as FlowEdge[],
+            { saveHistory: false, clearHistory: true },
+          );
+          saveWorkflowDraft(
+            j.flow_nodes as FlowNode[],
+            (j.flow_edges ?? []) as FlowEdge[],
+            { jobId: parentId, topic: j.topic ?? null },
+          );
+        }
+
+        const isActive = isActiveRunStatus(j.status);
+
+        if (isActive) {
+          setRunning(true);
+          setRunStartedAt(Date.now());
+          subscribeToJob(jobId);
+          if (shouldRestoreCanvas) {
+            resetExecutionState();
+            const done = new Set(j.completed_node_ids ?? []);
+            completedNodesRef.current = done;
+            setCompletedCount(done.size);
+            applyExecutionState(null, done);
+          }
+        } else if (j.status === "completed") {
+          setRunning(false);
+          setRunStartedAt(null);
+          if (shouldRestoreCanvas) {
+            setPaperCompleted(true);
+            finishExecutionState();
+            linkNodesToJob(j);
+            setPreviewRevision(j.revision ?? j.result?.revision ?? 1);
+          }
+        } else if (j.status === "failed" && j.can_resume) {
+          setRunning(false);
+          setRunStartedAt(null);
+          if (shouldRestoreCanvas) {
+            resetExecutionState();
+            const done = new Set(j.completed_node_ids ?? []);
+            completedNodesRef.current = done;
+            setCompletedCount(done.size);
+            applyExecutionState(null, done);
+          }
+        } else {
+          setRunning(false);
+          setRunStartedAt(null);
+        }
+        if (!shouldRestoreCanvas && j.flow_nodes?.length) {
+          setRunHint("Viewing this run — your canvas draft is unchanged.");
+        }
+
+        refreshJobHistory();
+      } catch {
+        setRunHint("Could not open that run.");
+      }
+    },
+    [
+      subscribeToJob,
+      resetExecutionState,
+      applyExecutionState,
+      finishExecutionState,
+      linkNodesToJob,
+      refreshJobHistory,
+    ],
+  );
+  attachToJobRef.current = attachToJob;
+
+  useEffect(() => {
+    if (!canvasReady) return;
+    refreshJobHistory().then((rows) => {
+      const active = rows.filter((r) => isActiveRunStatus(r.status));
+      if (active.length === 0) return;
+      if (liveRunIdRef.current) return;
+      const stored = getStoredActiveRunId();
+      const pick =
+        (stored && active.some((r) => r.id === stored) && stored) ||
+        active[0].id;
+      attachToJobRef.current(pick, { restoreCanvas: false, initialReconnect: true });
+    });
+    const id = window.setInterval(() => {
+      refreshJobHistory();
+    }, 10000);
+    return () => window.clearInterval(id);
+  }, [canvasReady, refreshJobHistory]);
+
+  useEffect(() => {
+    return () => stopLiveSubscription();
+  }, [stopLiveSubscription]);
+
+  const onRun = useCallback(async () => {
     const topicNode = nodes.find((n) => n.type === "topic");
     const topic = String((topicNode?.data as { topic?: string })?.topic ?? "").trim();
     if (!topic) {
@@ -835,8 +1038,11 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     try {
       const jobId = await startRun(nodes, edges, notifyEmail || null, referralCode || null);
       setLastJobId(jobId);
+      setStoredJobId(jobId);
+      syncJobUrl(jobId);
       subscribeToJob(jobId);
       refreshProfile();
+      refreshJobHistory();
     } catch (err) {
       setJob({
         id: "",
@@ -847,7 +1053,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
       setRunning(false);
       resetExecutionState();
     }
-  }, [nodes, edges, notifyEmail, referralCode, resetExecutionState, subscribeToJob, flagTopicValidation, refreshProfile, paperCompleted]);
+  }, [nodes, edges, notifyEmail, referralCode, resetExecutionState, subscribeToJob, flagTopicValidation, refreshProfile, refreshJobHistory]);
 
   const onResume = useCallback(async () => {
     if (!job?.id || !job.can_resume) return;
@@ -880,6 +1086,14 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     setPaperCompleted(false);
     setJob(null);
     setLastJobId(null);
+    setStoredJobId(null);
+    syncJobUrl(null);
+    clearWorkflowDraft();
+    stopLiveSubscription();
+    liveRunIdRef.current = null;
+    setStoredActiveRunId(null);
+    setViewingJobId(null);
+    viewingJobIdRef.current = null;
     setLastReedit(null);
     setShowExport(false);
     setRunHint(null);
@@ -891,7 +1105,21 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
       ),
     );
     setShowPanel(true);
-  }, [resetExecutionState, setNodes]);
+  }, [resetExecutionState, setNodes, stopLiveSubscription]);
+
+  const canvasTopic = useMemo(() => {
+    const t = nodes.find((n) => n.type === "topic");
+    return String((t?.data as { topic?: string })?.topic ?? "").trim() || null;
+  }, [nodes]);
+
+  const sortedJobHistory = useMemo(() => {
+    return [...jobHistory].sort((a, b) => {
+      const aLive = isActiveRunStatus(a.status) ? 1 : 0;
+      const bLive = isActiveRunStatus(b.status) ? 1 : 0;
+      if (aLive !== bLive) return bLive - aLive;
+      return 0;
+    });
+  }, [jobHistory]);
 
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -925,12 +1153,12 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
           deleteSelected();
         }
       }
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !running && !paperCompleted) {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !running) {
         e.preventDefault();
         onRun();
       }
     },
-    [selected, selectedEdgeList, deleteSelected, selectAllNodes, running, onRun, handleUndo, handleRedo, paperCompleted],
+    [selected, selectedEdgeList, deleteSelected, selectAllNodes, running, onRun, handleUndo, handleRedo],
   );
 
   const runEstimate = useMemo(() => estimateRun(nodes, appSettings), [nodes, appSettings]);
@@ -938,6 +1166,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     const t = nodes.find((n) => n.type === "topic");
     return !String((t?.data as { topic?: string })?.topic ?? "").trim();
   }, [nodes]);
+  const hasTopicNode = useMemo(() => nodes.some((n) => n.type === "topic"), [nodes]);
 
   const minimapNodeColor = useCallback((node: Node) => {
     const kind = node.type as NodeKind;
@@ -945,6 +1174,26 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   }, []);
 
   const sectionCount = useMemo(() => nodes.filter((n) => n.type === "section").length, [nodes]);
+  const runNodeSteps = useMemo(
+    () =>
+      nodes.map((n) => {
+        const d = n.data as { title?: string; label?: string; topic?: string };
+        return {
+          id: n.id,
+          type: n.type,
+          label:
+            d.title ||
+            d.label ||
+            (n.type === "topic" ? String(d.topic || "Research Topic") : "") ||
+            String(n.type || "Node"),
+        };
+      }),
+    [nodes],
+  );
+  const completedNodeIdsList = useMemo(
+    () => job?.completed_node_ids ?? Array.from(completedNodesRef.current),
+    [job?.completed_node_ids, completedCount],
+  );
   const activeNode = useMemo(
     () => nodes.find((n) => n.id === activeNodeId),
     [nodes, activeNodeId],
@@ -982,6 +1231,8 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   const sidebar = (
     <Sidebar
       nodeTypes={palette}
+      hasTopicNode={hasTopicNode}
+      isAdmin={isAdmin}
       onAddNode={onAddNode}
       onAddSectionPreset={onAddSectionPreset}
       onLoadWorkflow={onLoadWorkflow}
@@ -1138,17 +1389,29 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
             </button>
             <button
               type="button"
-              disabled={running || paperCompleted || topicEmpty}
+              disabled={running || topicEmpty}
               onClick={onRun}
               className="btn-n8n hidden items-center gap-1.5 rounded-lg px-4 py-2 text-sm shadow-sm disabled:opacity-60 lg:inline-flex"
-              title={paperCompleted ? "Paper complete — re-edit sections or start a new paper" : undefined}
             >
               <Play className="h-3.5 w-3.5" fill="currentColor" />
               {running ? "Executing…" : "Execute"}
             </button>
-            <UserMenu onAdmin={onOpenAdmin} />
+            <UserMenu
+              onAdmin={onOpenAdmin}
+              referralCode={referralCode}
+              onReferralCodeChange={setReferralCode}
+              running={running}
+            />
           </div>
         </header>
+
+        <ActiveRunStrip
+          runs={jobHistory}
+          viewingJobId={viewingJobId}
+          canvasTopic={canvasTopic}
+          isAdmin={isAdmin}
+          onOpenRun={(id) => attachToJob(id, { restoreCanvas: false })}
+        />
 
         <div className="relative min-h-0 flex-1 pb-[4.5rem] lg:pb-0">
           <WelcomeGuide topicEmpty={topicEmpty && !running} onLoadLinear={() => onLoadWorkflow("quality-linear")} />
@@ -1222,12 +1485,17 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
             completedNodes={completedCount}
             totalNodes={nodes.length}
             runStartedAt={runStartedAt}
+            runEstimateLabel={runEstimate.label}
+            jobHistory={sortedJobHistory}
+            activeJobId={viewingJobId ?? job?.id ?? lastJobId}
+            historyLoading={historyLoading}
+            onOpenJob={(id) => attachToJob(id, { restoreCanvas: false })}
+            onRestoreJob={(id) => attachToJob(id, { restoreCanvas: true })}
             notifyEmail={notifyEmail}
             notificationsEnabled={appSettings?.notifications_enabled}
             onNotifyEmailChange={setNotifyEmail}
-            referralCode={referralCode}
-            onReferralCodeChange={setReferralCode}
             walletBalance={profile?.wallet_balance}
+            paperCostInr={pricing?.effective_cost_inr ?? pricing?.sale_price_inr ?? pricing?.paper_cost_inr}
             isAdmin={isAdmin}
             userEmail={user?.email ?? profile?.email}
             userName={profile?.full_name}
@@ -1238,6 +1506,8 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
             onNewPaper={onNewPaper}
             onClose={() => setShowPanel(false)}
             onOpenExport={() => setShowExport(true)}
+            runNodeSteps={runNodeSteps}
+            completedNodeIds={completedNodeIdsList}
           />
         )}
         {showExport && (
@@ -1262,7 +1532,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
 
       <MobileBottomBar
         running={running}
-        paperCompleted={paperCompleted}
+        paperCompleted={paperCompleted || Boolean(lastJobId)}
         topicEmpty={topicEmpty}
         showPanel={showPanel}
         onBuild={() => {

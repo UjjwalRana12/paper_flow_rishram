@@ -156,6 +156,7 @@ def run_custom_flow(
     order = topological_order(flow_nodes, flow_edges)
     skip = skip_node_ids or set()
     meta_seed = dict(initial_meta or {})
+    has_manual_sections = any(n.kind == "section" for n in flow_nodes)
 
     writer_llm = build_writer_llm() if settings.api_key else None
     judge_llm = build_judge_llm() if settings.api_key else None
@@ -216,9 +217,13 @@ def run_custom_flow(
         elif kind == "outline":
             _emit(progress, "outline", "Designing smart paper structure…", {"node_id": node.id})
             patch = outline_agent(state)
+            if has_manual_sections:
+                # Section nodes on the canvas define structure — keep metadata only.
+                patch.pop("sections_plan", None)
             state = {**state, **patch}
-            section_specs = plan_from_state(state)
-            seen_ids = {s.id for s in section_specs}
+            if not has_manual_sections:
+                section_specs = plan_from_state(state)
+                seen_ids = {s.id for s in section_specs}
             _checkpoint(node.id)
 
         elif kind == "section":
@@ -257,12 +262,12 @@ def run_custom_flow(
             state["section_contents"] = contents
             state["phrase_registry"] = list(registry)
 
-            if include_figure and settings.enable_images:
-                _emit(progress, "figure", f"Generating figure for {title}", {"node_id": node.id})
-                fig_state = {**state, "sections_plan": [s.to_dict() for s in section_specs]}
-                fig_patch = figure_agent(fig_state)
-                if fig_patch.get("section_contents"):
-                    state["section_contents"] = fig_patch["section_contents"]
+            if figure_prompt and settings.enable_images:
+                _emit(progress, "figure", f"Custom figure for {title}", {"node_id": node.id})
+                with_figure = figure_agent.generate_section_figure(state, spec, draft, figure_prompt)
+                if with_figure:
+                    contents[sid] = with_figure
+                    state["section_contents"] = contents
             _checkpoint(node.id)
 
         elif kind == "bibliography":
@@ -318,6 +323,11 @@ def run_custom_flow(
             _checkpoint(node.id)
 
         elif kind == "compile":
+            if settings.enable_images:
+                _emit(progress, "figures", "Adding figures (auto in first 2 sections)…", {"node_id": node.id})
+                fig_patch = figure_agent(state)
+                if fig_patch:
+                    state = {**state, **fig_patch}
             _emit(progress, "compile", "Compiling final paper…", {"node_id": node.id})
             patch = compile_paper(state)
             state = {**state, **patch}
@@ -328,6 +338,10 @@ def run_custom_flow(
             _checkpoint(node.id)
 
     if "final_paper" not in state:
+        if settings.enable_images:
+            fig_patch = figure_agent(state)
+            if fig_patch:
+                state = {**state, **fig_patch}
         patch = compile_paper(state)
         state = {**state, **patch}
 
@@ -338,41 +352,7 @@ def run_custom_flow(
 
 
 def default_flow_template() -> dict[str, Any]:
-    """Starter graph shown when the UI loads."""
-    return {
-        "nodes": [
-            {"id": "topic-1", "type": "topic", "position": {"x": 60, "y": 220},
-             "data": {"label": "Research Topic", "topic": "",
-                      "authors": [{"name": "", "email": ""}]}},
-            {"id": "outline-1", "type": "outline", "position": {"x": 400, "y": 220},
-             "data": {"label": "Smart Outline"}},
-            {"id": "bib-1", "type": "bibliography", "position": {"x": 760, "y": 80},
-             "data": {"label": "Bibliography"}},
-            {"id": "sec-intro", "type": "section", "position": {"x": 760, "y": 280},
-             "data": {"label": "Introduction", "title": "Introduction",
-                      "purpose": "Motivate the problem and state the thesis.", "includeFigure": False}},
-            {"id": "sec-method", "type": "section", "position": {"x": 1140, "y": 180},
-             "data": {"label": "Methodology", "title": "Methodology",
-                      "purpose": "Explain the approach or framework.", "includeFigure": True}},
-            {"id": "sec-results", "type": "section", "position": {"x": 1140, "y": 380},
-             "data": {"label": "Results", "title": "Results",
-                      "purpose": "Present findings and analysis.", "includeFigure": True}},
-            {"id": "abstract-1", "type": "abstract", "position": {"x": 1520, "y": 280},
-             "data": {"label": "Abstract"}},
-            {"id": "orig-1", "type": "originality", "position": {"x": 1880, "y": 280},
-             "data": {"label": "Uniqueness Pass"}},
-            {"id": "compile-1", "type": "compile", "position": {"x": 2240, "y": 280},
-             "data": {"label": "Export PDF"}},
-        ],
-        "edges": [
-            {"id": "e1", "source": "topic-1", "target": "outline-1"},
-            {"id": "e2", "source": "outline-1", "target": "bib-1"},
-            {"id": "e3", "source": "outline-1", "target": "sec-intro"},
-            {"id": "e4", "source": "bib-1", "target": "sec-method"},
-            {"id": "e5", "source": "sec-intro", "target": "sec-method"},
-            {"id": "e6", "source": "sec-method", "target": "sec-results"},
-            {"id": "e7", "source": "sec-results", "target": "abstract-1"},
-            {"id": "e8", "source": "abstract-1", "target": "orig-1"},
-            {"id": "e9", "source": "orig-1", "target": "compile-1"},
-        ],
-    }
+    """Starter graph — delegates to the single linear workflow template."""
+    from storage.workflow_templates import get_workflow_template
+
+    return get_workflow_template("quality-linear")

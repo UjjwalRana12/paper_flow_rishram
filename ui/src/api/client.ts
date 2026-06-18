@@ -531,7 +531,7 @@ export async function resumeJob(
 export async function fetchPaperPreviewHtml(
   resourceId: string,
   templateId: string,
-  opts?: { useJob?: boolean; highlights?: boolean },
+  opts?: { useJob?: boolean; highlights?: boolean; layout?: "single" | "spread" },
 ): Promise<string> {
   const useJob = opts?.useJob !== false;
   const base = useJob
@@ -539,6 +539,7 @@ export async function fetchPaperPreviewHtml(
     : `${API}/papers/${encodeURIComponent(resourceId)}/preview`;
   const params = new URLSearchParams({ template: templateId });
   if (opts?.highlights) params.set("highlights", "true");
+  if (opts?.layout === "spread") params.set("layout", "spread");
   const res = await fetch(`${base}?${params.toString()}`, {
     headers: authHeaders(),
   });
@@ -619,6 +620,29 @@ export async function fixFlaggedSections(jobId: string): Promise<string> {
   }
   const data = await res.json();
   return data.job_id as string;
+}
+
+export interface JobHistoryItem {
+  id: string;
+  status: string;
+  topic?: string | null;
+  title?: string | null;
+  started_at?: string | null;
+  updated_at?: string | null;
+  elapsed?: number | null;
+  error?: string | null;
+  can_resume?: boolean;
+  completed_nodes: number;
+  total_nodes: number;
+  completed_node_ids?: string[];
+  flow_node_summaries?: Array<{ id: string; type?: string; label: string }>;
+}
+
+export async function fetchJobHistory(): Promise<JobHistoryItem[]> {
+  const res = await fetch(`${API}/jobs`, { headers: authHeaders() });
+  if (!res.ok) throw new Error("Failed to load run history");
+  const data = await res.json();
+  return (data.jobs ?? []) as JobHistoryItem[];
 }
 
 export async function fetchJob(jobId: string): Promise<JobStatus> {

@@ -82,11 +82,25 @@ def job_to_row(job: Any) -> dict:
 def upsert_job(job: Any) -> None:
     if not supabase_enabled():
         return
+    row = job_to_row(job)
     try:
-        get_supabase().table("paper_flow_jobs").upsert(job_to_row(job)).execute()
+        get_supabase().table("paper_flow_jobs").upsert(row).execute()
     except Exception as exc:
         if _is_topic_unique_violation(exc):
             raise TopicConflictError(str(exc)) from exc
+        msg = str(exc).lower()
+        if "topic_normalized" in msg:
+            row.pop("topic_normalized", None)
+            try:
+                get_supabase().table("paper_flow_jobs").upsert(row).execute()
+                log.warning(
+                    "upsert_job: topic_normalized column missing — run schema_concurrency_fixes.sql"
+                )
+                return
+            except Exception as retry_exc:
+                if _is_topic_unique_violation(retry_exc):
+                    raise TopicConflictError(str(retry_exc)) from retry_exc
+                exc = retry_exc
         log.warning("Supabase upsert_job failed: %s", exc)
         raise
 
@@ -193,6 +207,25 @@ def list_completed_jobs(user_id: str | None = None) -> list[dict]:
         return []
 
 
+def list_user_jobs(user_id: str | None = None, *, limit: int = 30) -> list[dict]:
+    """Recent runs for execution history (all statuses)."""
+    if not supabase_enabled():
+        return []
+    try:
+        cols = (
+            "id, status, topic, result, error, elapsed, started_at, updated_at, "
+            "completed_node_ids, flow_nodes, can_resume"
+        )
+        q = get_supabase().table("paper_flow_jobs").select(cols)
+        if user_id:
+            q = q.eq("user_id", user_id)
+        res = q.order("updated_at", desc=True).limit(limit).execute()
+        return res.data or []
+    except Exception as exc:
+        log.warning("Supabase list_user_jobs failed: %s", exc)
+        return []
+
+
 # ── Paper state (checkpoints) ─────────────────────────────────────────────────
 
 def save_paper_state_db(job_id: str, state: dict, meta: dict) -> None:
@@ -222,7 +255,7 @@ def load_paper_state_db(job_id: str) -> tuple[dict, dict] | None:
             .maybe_single()
             .execute()
         )
-        if not res.data:
+        if not res or not getattr(res, "data", None):
             return None
         return res.data.get("state") or {}, res.data.get("meta") or {}
     except Exception as exc:

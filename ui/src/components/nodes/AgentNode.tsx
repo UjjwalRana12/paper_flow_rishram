@@ -3,7 +3,6 @@ import {
   BookOpen,
   Download,
   FileImage,
-  ImageIcon,
   Layers,
   LayoutTemplate,
   ScrollText,
@@ -12,6 +11,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback } from "react";
 import type { AgentNodeData, ExecutionStatus, NodeKind } from "../../types/flow";
+import FigureIncludeField from "./FigureIncludeField";
 import NodeShell from "./NodeShell";
 import { NODE_THEME } from "./nodeStyles";
 
@@ -30,12 +30,12 @@ const DESCRIPTIONS: Record<string, string> = {
   bibliography: "Search Crossref for real citations",
   smart_sections: "Write every planned section in batch",
   abstract: "Summarise the full paper",
-  figures: "Add schematic diagrams to flagged sections",
+  figures: "Generate diagrams for sections that have figures enabled",
   originality: "Similarity + AI-detector shield pass",
   compile: "Export Markdown + PDF",
 };
 
-const FIGURE_CAPABLE = new Set<NodeKind>(["figures", "section"]);
+const FIGURE_CAPABLE = new Set<NodeKind>(["figures"]);
 
 function AgentNode({ id, type, data, selected }: NodeProps) {
   const kind = (type ?? "compile") as NodeKind;
@@ -43,6 +43,7 @@ function AgentNode({ id, type, data, selected }: NodeProps) {
   const { updateNodeData } = useReactFlow();
   const Icon = ICONS[kind] ?? Sparkles;
   const theme = NODE_THEME[kind];
+  const showFigures = FIGURE_CAPABLE.has(kind);
 
   const patch = useCallback(
     (partial: Partial<AgentNodeData>) => updateNodeData(id, partial),
@@ -59,29 +60,28 @@ function AgentNode({ id, type, data, selected }: NodeProps) {
       executionStatus={d.executionStatus}
       editableTitle
       onTitleChange={(v) => patch({ label: v })}
-      showFigureToggle={FIGURE_CAPABLE.has(kind)}
-      includeFigure={!!d.includeFigure}
-      onFigureToggle={(v) => patch({ includeFigure: v })}
     >
-      <p className="rounded-lg bg-gray-50 px-2.5 py-2 text-[11px] leading-relaxed text-gray-500">
+      <p className="rounded-lg bg-gray-50 px-3 py-2.5 text-[12px] leading-relaxed text-gray-600">
         {DESCRIPTIONS[kind] ?? ""}
       </p>
-      {FIGURE_CAPABLE.has(kind) && d.includeFigure ? (
-        <div className="space-y-1">
-          <label className="flex items-center gap-1 text-[10px] font-semibold text-pink-600">
-            <ImageIcon className="h-3 w-3" />
-            Figure prompt
-          </label>
+      {showFigures ? (
+        <FigureIncludeField
+          checked={!!d.includeFigure}
+          onChange={(v) => patch({ includeFigure: v })}
+          label="Run figure generation"
+          hint="Processes all section nodes with “Include AI figure” checked"
+        >
+          <label className="text-[11px] font-semibold text-pink-700">Default figure style (optional)</label>
           <textarea
-            className="nodrag nopan nowheel node-textarea border-pink-100 bg-pink-50/40"
-            placeholder="Describe the diagram to generate for flagged sections…"
+            className="nodrag nopan nowheel node-textarea border-pink-100 bg-white"
+            placeholder="Global style hint, e.g. clean academic line art, muted colors…"
             value={d.figurePrompt ?? ""}
             onChange={(e) => patch({ figurePrompt: e.target.value })}
             onKeyDown={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
             rows={2}
           />
-        </div>
+        </FigureIncludeField>
       ) : null}
     </NodeShell>
   );

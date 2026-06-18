@@ -67,6 +67,8 @@ from services.run_limits import (
     active_run_limit_reached,
     claim_local_topic,
     release_local_topic,
+    user_has_active_run,
+    user_has_active_run_db,
 )
 from core.config import settings
 from core.paths import ROOT
@@ -78,6 +80,7 @@ from storage.supabase_store import (
     TopicConflictError,
     fetch_job_row,
     find_completed_job_by_topic,
+    list_user_jobs,
     row_to_job_fields,
     upsert_job,
 )
@@ -678,7 +681,7 @@ def app_settings() -> dict:
 
 @app.get("/api/template")
 def get_template() -> dict:
-    return default_flow_template()
+    return get_workflow_template("quality-linear")
 
 
 @app.get("/api/templates/workflow")
@@ -775,6 +778,7 @@ def list_papers(user: AuthUser = Depends(require_user)) -> list[dict]:
 def preview_paper(
     paper_id: str,
     template: str = "classic",
+    layout: str = "single",
     highlights: bool = False,
     st: str | None = None,
     creds: HTTPAuthorizationCredentials | None = Depends(_scoped_bearer),
@@ -802,7 +806,7 @@ def preview_paper(
             pass
     return HTMLResponse(
         render_preview_html(
-            text, template, audit_highlights=moderate, audit_severe=severe,
+            text, template, layout=layout, audit_highlights=moderate, audit_severe=severe,
         )
     )
 
@@ -866,12 +870,9 @@ def download_paper(
 def node_types() -> list[dict]:
     return [
         {"type": "topic", "label": "Research Topic", "color": "#6366f1", "icon": "topic"},
-        {"type": "outline", "label": "Smart Outline", "color": "#8b5cf6", "icon": "outline"},
-        {"type": "section", "label": "Section", "color": "#06b6d4", "icon": "section"},
         {"type": "bibliography", "label": "Bibliography", "color": "#10b981", "icon": "bib"},
-        {"type": "smart_sections", "label": "Write All Sections", "color": "#14b8a6", "icon": "sections"},
+        {"type": "section", "label": "Section", "color": "#06b6d4", "icon": "section"},
         {"type": "abstract", "label": "Abstract", "color": "#f59e0b", "icon": "abstract"},
-        {"type": "figures", "label": "Figures", "color": "#ec4899", "icon": "image"},
         {"type": "originality", "label": "Uniqueness Pass", "color": "#ef4444", "icon": "shield"},
         {"type": "compile", "label": "Export PDF", "color": "#64748b", "icon": "export"},
     ]
@@ -904,31 +905,41 @@ def _has_completed_paper_for_topic(user_id: str | None, topic: str) -> bool:
 
 @app.post("/api/run", response_model=JobResponse)
 def start_run(req: FlowRunRequest, user: AuthUser = Depends(require_user)) -> JobResponse:
-    try:
-        topic = validate_flow_for_run(req.nodes, req.edges)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
     profile = (
         get_profile(user.id, user_jwt=user.access_token)
         if user.id != "local-dev"
         else None
     )
-    ref_code = normalize_code(req.referral_code)
     is_admin = bool(profile) and is_admin_user(profile, user.email)
+
+    try:
+        topic = validate_flow_for_run(req.nodes, req.edges, admin=is_admin)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    ref_code = normalize_code(req.referral_code)
 
     if user.id != "local-dev":
         if settings.auth_required and not profile:
             raise HTTPException(403, "Could not load your profile.")
         if profile:
-            if not profile.get("onboarding_complete"):
-                raise HTTPException(403, "Complete onboarding before running papers.")
             if not is_admin and _has_completed_paper_for_topic(user.id, topic):
                 raise HTTPException(
                     409,
                     "You already generated a paper for this topic. Re-edit its sections, "
                     "or click “Start new paper” and enter a different topic.",
                 )
+            if not is_admin:
+                with jobs_lock:
+                    user_busy = user_has_active_run(jobs, user.id)
+                if not user_busy:
+                    user_busy = user_has_active_run_db(user.id)
+                if user_busy:
+                    raise HTTPException(
+                        409,
+                        "You already have a paper run in progress. Wait for it to finish "
+                        "before starting another.",
+                    )
             if err := check_can_run(profile, ref_code, email=user.email):
                 raise HTTPException(402, err)
 
@@ -1080,7 +1091,7 @@ def _run_job(job_id: str, nodes: list[dict], edges: list[dict], *, resume: bool 
         # Live events stay in memory (SSE/poll). Supabase writes happen at checkpoints + terminal states.
 
     def on_checkpoint(state: dict, meta: dict, node_id: str) -> None:
-        persist_job_state(job_id, state, {**meta, "nodes": nodes, "edges": edges})
+        persist_job_state(job_id, state, meta, nodes, edges)
         with jobs_lock:
             job.completed_node_ids = list(meta.get("completed_node_ids") or [])
             job.node_section_map = meta.get("node_section_map") or {}
@@ -1304,6 +1315,97 @@ def _run_fix_flagged(
             fixjob.error = str(exc)
 
 
+def _flow_node_summaries(flow_nodes: list) -> list[dict]:
+    out = []
+    for n in flow_nodes or []:
+        data = n.get("data") or {}
+        label = (
+            data.get("title")
+            or data.get("label")
+            or data.get("topic")
+            or n.get("type")
+            or "Node"
+        )
+        out.append({
+            "id": n.get("id"),
+            "type": n.get("type"),
+            "label": str(label)[:80],
+        })
+    return out
+
+
+def _job_history_row(job: Job) -> dict:
+    result = job.result or {}
+    flow_nodes = job.flow_nodes or []
+    return {
+        "id": job.id,
+        "status": job.status,
+        "topic": job.topic,
+        "title": result.get("title"),
+        "started_at": job.started_at,
+        "elapsed": job.elapsed,
+        "error": job.error,
+        "can_resume": bool(job.can_resume),
+        "completed_nodes": len(job.completed_node_ids or []),
+        "total_nodes": len(flow_nodes),
+        "completed_node_ids": list(job.completed_node_ids or []),
+        "flow_node_summaries": _flow_node_summaries(flow_nodes),
+    }
+
+
+def _job_history_from_row(row: dict) -> dict:
+    result = row.get("result") or {}
+    flow_nodes = row.get("flow_nodes") or []
+    return {
+        "id": row["id"],
+        "status": row.get("status") or "queued",
+        "topic": row.get("topic"),
+        "title": result.get("title"),
+        "started_at": row.get("started_at"),
+        "updated_at": row.get("updated_at"),
+        "elapsed": row.get("elapsed"),
+        "error": row.get("error"),
+        "can_resume": bool(row.get("can_resume")),
+        "completed_nodes": len(row.get("completed_node_ids") or []),
+        "total_nodes": len(flow_nodes),
+        "completed_node_ids": list(row.get("completed_node_ids") or []),
+        "flow_node_summaries": _flow_node_summaries(flow_nodes),
+    }
+
+
+@app.get("/api/jobs")
+def list_jobs(user: AuthUser = Depends(require_user)) -> dict:
+    """Recent executions — lets users return to in-progress or finished runs."""
+    uid = None if user.id == "local-dev" else user.id
+    seen: set[str] = set()
+    rows: list[dict] = []
+
+    with jobs_lock:
+        mem_jobs = [
+            j for j in jobs.values()
+            if not uid or (j.user_id and j.user_id == uid)
+        ]
+        mem_jobs.sort(key=lambda j: j.started_at or "", reverse=True)
+        for job in mem_jobs:
+            if job.id in seen:
+                continue
+            seen.add(job.id)
+            rows.append(_job_history_row(job))
+
+    for row in list_user_jobs(uid, limit=30):
+        jid = row.get("id")
+        if not jid or jid in seen:
+            continue
+        seen.add(jid)
+        rows.append(_job_history_from_row(row))
+
+    rows.sort(
+        key=lambda r: r.get("updated_at") or r.get("started_at") or "",
+        reverse=True,
+    )
+    return {"jobs": rows[:30]}
+
+
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str, user: AuthUser = Depends(require_user)) -> dict:
     job = _get_job(job_id, user)
@@ -1327,6 +1429,9 @@ def get_job(job_id: str, user: AuthUser = Depends(require_user)) -> dict:
             "failed_node_id": job.failed_node_id,
             "can_resume": job.can_resume,
             "notify_email": job.notify_email,
+            "topic": job.topic,
+            "flow_nodes": job.flow_nodes or [],
+            "flow_edges": job.flow_edges or [],
             "downloads": {
                 "pdf": f"/api/jobs/{job_id}/download/pdf" if job.pdf_path else None,
                 "md": f"/api/jobs/{job_id}/download/md" if job.md_path else None,
@@ -1340,6 +1445,7 @@ def get_job(job_id: str, user: AuthUser = Depends(require_user)) -> dict:
 def preview_job(
     job_id: str,
     template: str = "classic",
+    layout: str = "single",
     highlights: bool = False,
     st: str | None = None,
     creds: HTTPAuthorizationCredentials | None = Depends(_scoped_bearer),
@@ -1366,7 +1472,7 @@ def preview_job(
             pass
     return HTMLResponse(
         render_preview_html(
-            text, template, audit_highlights=moderate, audit_severe=severe,
+            text, template, layout=layout, audit_highlights=moderate, audit_severe=severe,
         )
     )
 

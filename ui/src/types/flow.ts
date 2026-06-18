@@ -139,4 +139,7 @@ export interface JobStatus {
   can_resume?: boolean;
   notify_email?: string | null;
   reedit_limits?: Record<string, ReeditLimitInfo>;
+  topic?: string | null;
+  flow_nodes?: FlowNode[];
+  flow_edges?: FlowEdge[];
 }

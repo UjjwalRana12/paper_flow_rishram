@@ -37,7 +37,7 @@ export default function MobileBottomBar({
       </button>
       <button
         type="button"
-        disabled={running || paperCompleted || topicEmpty}
+        disabled={running || topicEmpty}
         onClick={onExecute}
         className="mobile-bar-btn text-n8n-coral disabled:opacity-40"
       >
@@ -46,7 +46,7 @@ export default function MobileBottomBar({
       </button>
       <button
         type="button"
-        disabled={!paperCompleted}
+        disabled={!paperCompleted && !running}
         onClick={onPreview}
         className="mobile-bar-btn disabled:opacity-40"
       >

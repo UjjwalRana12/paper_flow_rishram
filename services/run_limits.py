@@ -52,3 +52,31 @@ def active_run_limit_reached(jobs: dict) -> bool:
     if limit <= 0:
         return False
     return count_active_runs(jobs) >= limit
+
+
+def user_has_active_run(jobs: dict, user_id: str) -> bool:
+    """True if this user already has a queued or running paper job."""
+    if not user_id or user_id == "local-dev":
+        return False
+    return any(
+        getattr(job, "status", None) in ("queued", "running")
+        and getattr(job, "user_id", None) == user_id
+        for job in jobs.values()
+    )
+
+
+def user_has_active_run_db(user_id: str) -> bool:
+    if not user_id or user_id == "local-dev":
+        return False
+    try:
+        from storage.supabase_client import supabase_enabled
+        from storage.supabase_store import list_user_jobs
+
+        if not supabase_enabled():
+            return False
+        for row in list_user_jobs(user_id, limit=12):
+            if row.get("status") in ("queued", "running"):
+                return True
+    except Exception:
+        return False
+    return False

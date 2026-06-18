@@ -4,7 +4,6 @@ import { AuthProvider, useAuth } from "./context/AuthContext";
 import FlowCanvas from "./components/FlowCanvas";
 import AdminPage from "./pages/AdminPage";
 import LoginPage from "./pages/LoginPage";
-import OnboardingPage from "./pages/OnboardingPage";
 import SignupPage from "./pages/SignupPage";
 
 function AppGate() {
@@ -30,10 +29,6 @@ function AppGate() {
     ) : (
       <SignupPage onLogin={() => setMode("login")} />
     );
-  }
-
-  if (!profile?.onboarding_complete) {
-    return <OnboardingPage />;
   }
 
   if (showAdmin && isAdmin) {

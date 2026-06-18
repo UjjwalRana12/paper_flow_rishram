@@ -56,7 +56,7 @@ function TopicNode({ id, data, selected }: NodeProps) {
       kind="topic"
       icon={Sparkles}
       title={d.label || "Research Topic"}
-      subtitle={d.needsTopic && !d.topic?.trim() ? "Enter topic to run" : "Topic + authors"}
+      subtitle={d.needsTopic && !d.topic?.trim() ? "Enter topic to run" : "One topic · many sections"}
       selected={selected}
       wide
       highlight={Boolean(d.needsTopic && !d.topic?.trim())}
@@ -64,10 +64,8 @@ function TopicNode({ id, data, selected }: NodeProps) {
       editableTitle
       onTitleChange={(v) => patch({ label: v || "Research Topic" })}
     >
-      <div className="space-y-1">
-        <label className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">
-          Research topic
-        </label>
+      <div className="space-y-1.5">
+        <label className="text-[11px] font-semibold text-gray-500">Research topic (one per paper)</label>
         <textarea
           className="nodrag nopan nowheel node-textarea font-medium disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-600"
           placeholder="Type your research topic…"
@@ -75,20 +73,20 @@ function TopicNode({ id, data, selected }: NodeProps) {
           onChange={(e) => patch({ topic: e.target.value })}
           onKeyDown={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
-          rows={3}
+          rows={4}
           disabled={Boolean(d.topicLocked)}
           readOnly={Boolean(d.topicLocked)}
         />
         {d.topicLocked ? (
           <p className="text-[9px] font-medium text-indigo-600">
-            Topic locked — re-edit section nodes or click Start new paper.
+            Topic locked while a run is in progress.
           </p>
         ) : null}
       </div>
 
-      <div className="space-y-2 rounded-lg border border-indigo-100 bg-indigo-50/40 p-2.5">
+      <div className="space-y-2.5 rounded-lg border border-indigo-100 bg-indigo-50/40 p-3">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10px] font-semibold uppercase tracking-wide text-indigo-700">
+          <span className="text-[11px] font-semibold text-indigo-800">
             Authors ({authors.length}/{MAX_AUTHORS})
           </span>
           {authors.length < MAX_AUTHORS && (
@@ -131,7 +129,7 @@ function TopicNode({ id, data, selected }: NodeProps) {
                 <User className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-gray-400" />
                 <input
                   type="text"
-                  className="nodrag nopan nowheel node-input w-full py-1.5 pl-7 text-[11px]"
+                  className="nodrag nopan nowheel node-input w-full py-2 pl-8 text-[12px]"
                   placeholder="Full name"
                   value={author.name}
                   onChange={(e) => patchAuthor(index, "name", e.target.value)}
@@ -143,7 +141,7 @@ function TopicNode({ id, data, selected }: NodeProps) {
                 <Mail className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-gray-400" />
                 <input
                   type="email"
-                  className="nodrag nopan nowheel node-input w-full py-1.5 pl-7 text-[11px]"
+                  className="nodrag nopan nowheel node-input w-full py-2 pl-8 text-[12px]"
                   placeholder="email@university.edu"
                   value={author.email}
                   onChange={(e) => patchAuthor(index, "email", e.target.value)}

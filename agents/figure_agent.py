@@ -1,52 +1,25 @@
-"""Figure agent — adds diagrams to sections flagged in the smart outline."""
+"""Figure agent — auto figures in first sections + optional prompt-based extras."""
 
 from __future__ import annotations
 
-import json
+import pathlib
 import re
 import uuid
 
-from langchain_core.messages import HumanMessage, SystemMessage
-
 from core.config import settings
-from core.llm import build_llm
 from core.paths import FIGURES_DIR
 from core.sections import SectionSpec, plan_from_state
 from core.state import PaperState
 from writing.image_gen import generate_image
 
-_SYSTEM = (
-    "You are the figures editor for a research paper. Decide whether a section "
-    "truly benefits from ONE figure. If so, write a precise prompt for a clean, "
-    "professional schematic (diagram, plan, pipeline, concept chart — NOT "
-    "photorealistic art) plus a concise caption. Be conservative."
-)
-
-_TEMPLATE = """Paper title: {title}
-Domain: {domain}
-
-The **{section_title}** section reads:
-\"\"\"
-{section_text}
-\"\"\"
-
-Respond with ONLY JSON:
-{{"want": <true|false>,
- "prompt": "<detailed diagram prompt; empty if want is false>",
- "caption": "<one-sentence caption; empty if want is false>"}}"""
+AUTO_FIGURE_MAX = 2
 
 
 class FigureAgent:
     section_title = "Figures"
 
     def __init__(self, llm=None) -> None:
-        self._llm = llm
-
-    @property
-    def llm(self):
-        if self._llm is None:
-            self._llm = build_llm(temperature=0.3)
-        return self._llm
+        self._llm = llm  # kept for API compatibility; auto figures do not need LLM
 
     def __call__(self, state: PaperState) -> dict:
         if not settings.enable_images:
@@ -55,97 +28,114 @@ class FigureAgent:
 
         contents: dict = dict(state.get("section_contents") or {})
         plan = plan_from_state(state)
-        candidates = [s for s in plan if s.include_figure and contents.get(s.id)]
-        if not candidates:
-            # Fall back: first two body sections with substantial text
-            candidates = [s for s in plan if contents.get(s.id)][:2]
+        with_content = [s for s in plan if contents.get(s.id)]
+        if not with_content:
+            return {}
 
-        print(f"  🖼️  Figure agent assessing {len(candidates)} section(s)…")
-        updates: dict = {}
-        fig_no = 1
+        targets: list[tuple[SectionSpec, str]] = []
 
-        for spec in candidates:
+        # First two body sections always get a figure (custom prompt used when provided).
+        auto_added = 0
+        for spec in with_content:
+            if auto_added >= AUTO_FIGURE_MAX:
+                break
             text = contents.get(spec.id, "")
-            spec_result = self._plan_figure(state, spec, text)
-            if not spec_result.get("want") or not spec_result.get("prompt"):
+            if self._has_figure(text):
+                auto_added += 1
+                continue
+            targets.append((spec, "auto"))
+            auto_added += 1
+
+        auto_ids = {s.id for s, _ in targets}
+
+        # Later sections: extra figure when the user added a description (or checked extra).
+        for spec in with_content[AUTO_FIGURE_MAX:]:
+            if spec.id in auto_ids:
+                continue
+            if self._has_figure(contents.get(spec.id, "")):
+                continue
+            if not (spec.figure_prompt or "").strip() and not spec.include_figure:
+                continue
+            targets.append((spec, "extra"))
+
+        print(f"  🖼️  Figure agent — {len(targets)} target(s) (auto up to {AUTO_FIGURE_MAX})…")
+        updates: dict = {}
+        fig_no = sum(
+            1 for s in with_content if self._has_figure(contents.get(s.id, ""))
+        ) + 1
+
+        for spec, mode in targets:
+            text = contents.get(spec.id, "")
+            body = self._strip_figures(text) if (spec.figure_prompt or "").strip() else text
+            prompt = self._resolve_prompt(state, spec, body, mode)
+            if not prompt:
                 continue
 
             path = FIGURES_DIR / f"fig-{uuid.uuid4().hex[:8]}.png"
-            saved = generate_image(self._enrich_prompt(spec_result["prompt"], state), path)
+            saved = generate_image(self._enrich_prompt(prompt, state), path)
             if not saved:
                 continue
 
-            caption = self._clean(spec_result.get("caption") or "Figure")
+            caption = self._clean(f"Schematic illustrating {spec.title.lower()}")
             alt = caption.replace("[", " ").replace("]", " ")
-            block = (
-                f"\n\n![{alt}]({saved.resolve()})\n\n"
-                f"*Figure {fig_no}: {caption}*"
-            )
-            updates[spec.id] = text + block
-            print(f"     ✅ Figure {fig_no} → {spec.title}")
+            img_ref = self._markdown_image_ref(saved)
+            block = f"\n\n![{alt}]({img_ref})\n\n*Figure {fig_no}: {caption}*"
+            updates[spec.id] = body.rstrip() + block
+            tag = "custom" if (spec.figure_prompt or "").strip() else mode
+            print(f"     ✅ Figure {fig_no} → {spec.title} ({tag})")
             fig_no += 1
 
         if not updates:
-            print("     (no figures deemed necessary)")
+            print("     (no figures generated)")
             return {}
 
-        merged = {**contents, **updates}
-        return {"section_contents": merged}
+        return {"section_contents": {**contents, **updates}}
 
     def generate_section_figure(
         self, state: PaperState, spec: SectionSpec, text: str, prompt: str
     ) -> str | None:
-        """Generate ONE figure from an explicit prompt and return the section
-        text with the figure appended (prior figures replaced). None if images
-        are disabled or generation fails. Backs the per-section "Generate image".
-        """
-        if not settings.enable_images:
+        """Generate ONE figure from an explicit prompt (re-edit / optional section)."""
+        if not settings.enable_images or not (prompt or "").strip():
             return None
         path = FIGURES_DIR / f"fig-{uuid.uuid4().hex[:8]}.png"
-        saved = generate_image(self._enrich_prompt(prompt, state), path)
+        saved = generate_image(self._enrich_prompt(prompt.strip(), state), path)
         if not saved:
             return None
         caption = self._clean(f"Schematic illustrating {spec.title.lower()}")
         alt = caption.replace("[", " ").replace("]", " ")
         body = self._strip_figures(text)
-        block = f"\n\n![{alt}]({saved.resolve()})\n\n*Figure: {caption}*"
+        block = f"\n\n![{alt}]({self._markdown_image_ref(saved)})\n\n*Figure: {caption}*"
         return body.rstrip() + block
 
     @staticmethod
+    def _markdown_image_ref(path: pathlib.Path) -> str:
+        return path.name
+
+    @staticmethod
+    def _has_figure(text: str) -> bool:
+        return bool(re.search(r"!\[[^\]]*\]\([^)]+\)", text))
+
+    @staticmethod
     def _strip_figures(text: str) -> str:
-        """Remove previously embedded figure blocks so a re-generate replaces
-        rather than stacks images."""
         text = re.sub(r"\n*!\[[^\]]*\]\([^)]*\)\n*", "\n", text)
         text = re.sub(r"\n*\*Figure[^\n]*\*\n*", "\n", text)
         return text.strip()
 
-    def _plan_figure(self, state: PaperState, spec: SectionSpec, text: str) -> dict:
+    def _resolve_prompt(
+        self, state: PaperState, spec: SectionSpec, text: str, mode: str
+    ) -> str:
         user_prompt = (spec.figure_prompt or "").strip()
         if user_prompt:
-            return {
-                "want": True,
-                "prompt": user_prompt,
-                "caption": f"Schematic illustrating {spec.title.lower()}",
-            }
-
-        try:
-            messages = [
-                SystemMessage(content=_SYSTEM),
-                HumanMessage(
-                    content=_TEMPLATE.format(
-                        title=state.get("title") or state["topic"],
-                        domain=state.get("domain") or "general",
-                        section_title=spec.title,
-                        section_text=text[:4000],
-                    )
-                ),
-            ]
-            raw = self.llm.invoke(messages).content
-            match = re.search(r"\{.*\}", raw, re.DOTALL)
-            return json.loads(match.group(0)) if match else {}
-        except Exception as exc:
-            print(f"     ⚠️  figure planning failed: {exc}")
-            return {}
+            return user_prompt
+        if mode in ("auto", "extra"):
+            return (
+                f"Clean professional schematic diagram for the **{spec.title}** section "
+                f"of a {state.get('domain') or 'research'} paper about "
+                f"{state.get('title') or state.get('topic')}. "
+                f"Focus: {spec.purpose[:400]}. "
+                f"Context excerpt: {text[:800]}"
+            )
+        return ""
 
     @staticmethod
     def _enrich_prompt(prompt: str, state: PaperState) -> str:

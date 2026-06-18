@@ -19,7 +19,28 @@ class PrintTemplate:
     css: str
 
 
-def _base_css(vars: dict[str, str]) -> str:
+def _base_css(vars: dict[str, str], template_id: str = "classic") -> str:
+    extras = {
+        "ieee": """
+    body.template-ieee { border-top: 4px solid #00629b; }
+    body.template-ieee h1 { text-transform: uppercase; letter-spacing: 0.04em; }
+    body.template-ieee h2 { text-transform: uppercase; font-size: 0.95em; }
+    """,
+        "modern": """
+    body.template-modern { background: linear-gradient(180deg, #f9fafb 0%, #fff 120px); }
+    body.template-modern h2 { border-left: 4px solid #6366f1; padding-left: 0.65em; }
+    body.template-modern p:first-of-type { font-size: 1.05em; color: #374151; }
+    """,
+        "portfolio": """
+    body.template-portfolio h1 { font-weight: 400; letter-spacing: 0.08em; text-transform: uppercase; }
+    body.template-portfolio h2 { font-style: italic; font-weight: 500; }
+    body.template-portfolio img { box-shadow: 0 8px 24px rgba(0,0,0,0.12); }
+    """,
+        "classic": """
+    body.template-classic h2:first-of-type { margin-top: 0.5em; }
+    body.template-classic p { hyphens: auto; }
+    """,
+    }.get(template_id, "")
     return f"""
     * {{ box-sizing: border-box; }}
     body {{
@@ -69,6 +90,7 @@ def _base_css(vars: dict[str, str]) -> str:
     @media print {{
       body {{ padding: 0; }}
     }}
+    {extras}
     """
 
 
@@ -99,7 +121,7 @@ PRINT_TEMPLATES: dict[str, PrintTemplate] = {
             "h2border": "1px solid #ddd",
             "palign": "justify",
             "imgr": "0",
-        }),
+        }, "classic"),
     ),
     "ieee": PrintTemplate(
         id="ieee",
@@ -127,7 +149,7 @@ PRINT_TEMPLATES: dict[str, PrintTemplate] = {
             "h2border": "2px solid #00629b",
             "palign": "left",
             "imgr": "2px",
-        }),
+        }, "ieee"),
     ),
     "modern": PrintTemplate(
         id="modern",
@@ -155,7 +177,7 @@ PRINT_TEMPLATES: dict[str, PrintTemplate] = {
             "h2border": "none",
             "palign": "left",
             "imgr": "8px",
-        }),
+        }, "modern"),
     ),
     "portfolio": PrintTemplate(
         id="portfolio",
@@ -183,7 +205,7 @@ PRINT_TEMPLATES: dict[str, PrintTemplate] = {
             "h2border": "none",
             "palign": "left",
             "imgr": "4px",
-        }),
+        }, "portfolio"),
     ),
 }
 

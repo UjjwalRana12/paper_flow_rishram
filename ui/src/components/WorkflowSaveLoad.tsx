@@ -1,4 +1,4 @@
-import { Check, Copy, FolderOpen, Link2, Save, X } from "lucide-react";
+import { FolderOpen, Link2, Save, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   fetchSavedWorkflows,
@@ -23,7 +23,6 @@ export default function WorkflowSaveLoad({ nodes, edges, onLoad, onDuplicate }: 
   const [saving, setSaving] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (showLoad) fetchSavedWorkflows().then(setSaved).catch(() => {});
@@ -68,13 +67,6 @@ export default function WorkflowSaveLoad({ nodes, edges, onLoad, onDuplicate }: 
     }
   };
 
-  const copyShare = async () => {
-    if (!shareUrl) return;
-    await navigator.clipboard.writeText(shareUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
   return (
     <>
       <button
@@ -93,15 +85,6 @@ export default function WorkflowSaveLoad({ nodes, edges, onLoad, onDuplicate }: 
       >
         <FolderOpen className="h-3.5 w-3.5" />
         Load
-      </button>
-      <button
-        type="button"
-        onClick={onDuplicate}
-        title="Duplicate workflow on canvas (branch)"
-        className="flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 shadow-sm hover:bg-gray-50"
-      >
-        <Copy className="h-3.5 w-3.5" />
-        Duplicate
       </button>
       <button
         type="button"
@@ -162,14 +145,6 @@ export default function WorkflowSaveLoad({ nodes, edges, onLoad, onDuplicate }: 
                 value={shareUrl}
                 className="flex-1 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-[11px] text-gray-700"
               />
-              <button
-                type="button"
-                onClick={copyShare}
-                className="btn-n8n flex items-center gap-1 rounded-lg px-3 py-2 text-xs"
-              >
-                {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copied ? "Copied" : "Copy"}
-              </button>
             </div>
           </div>
         </div>
