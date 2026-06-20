@@ -5,6 +5,7 @@ import {
   FilePlus,
   Loader2,
   Mail,
+  Pause,
   Play,
   RotateCcw,
   Shield,
@@ -45,6 +46,7 @@ interface RunPanelProps {
   onWalletRefresh?: () => void;
   onRun: () => void;
   onResume?: () => void;
+  onPause?: () => void;
   paperCompleted?: boolean;
   onNewPaper?: () => void;
   onClose: () => void;
@@ -78,6 +80,7 @@ export default function RunPanel({
   onWalletRefresh,
   onRun,
   onResume,
+  onPause,
   paperCompleted,
   onNewPaper,
   onClose,
@@ -89,6 +92,7 @@ export default function RunPanel({
   const events = job?.events ?? [];
   const failed = job?.status === "failed";
   const done = job?.status === "completed";
+  const paused = job?.status === "paused";
   const effectiveCost = paperCostInr ?? 1;
   const insufficientBalance =
     !isAdmin && walletBalance != null && walletBalance < effectiveCost;
@@ -128,6 +132,7 @@ export default function RunPanel({
           </button>
         </div>
 
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         <RunProgress
           running={running}
           currentStage={currentStage}
@@ -187,7 +192,7 @@ export default function RunPanel({
           </div>
         )}
 
-        <div className="min-h-[120px] flex-1 overflow-y-auto px-4 py-3">
+        <div className="min-h-[120px] px-4 py-3">
           {events.length === 0 && !running && (
             <div className="rounded-xl border border-dashed border-gray-200 bg-gray-50/80 px-4 py-6 text-center">
               <p className="text-[11px] leading-relaxed text-gray-500">
@@ -271,6 +276,29 @@ export default function RunPanel({
             )}
           </div>
         )}
+        </div>
+
+        {paused && (
+          <div className="border-t border-amber-100 bg-amber-50/70 px-4 py-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-800">
+              <Pause className="h-4 w-4" />
+              Paused — finished {completedNodes}/{totalNodes} steps
+            </div>
+            <p className="mt-1 text-[10px] leading-snug text-amber-700/90">
+              Review the canvas, then resume to continue from where it stopped.
+            </p>
+            {onResume && (
+              <button
+                type="button"
+                onClick={onResume}
+                className="btn-n8n mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold"
+              >
+                <Play className="h-3.5 w-3.5" fill="currentColor" />
+                Resume run
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="border-t border-gray-100 bg-gray-50/50 p-3">
           <div className="space-y-2">
@@ -279,14 +307,26 @@ export default function RunPanel({
                 Paper ready — execute again with a new topic, or re-edit in Preview.
               </p>
             )}
-            <button
-              type="button"
-              disabled={running || insufficientBalance}
-              onClick={onRun}
-              className="btn-n8n w-full rounded-lg py-2.5 text-sm font-semibold disabled:opacity-60"
-            >
-              {running ? "Running — please wait…" : "Execute workflow"}
-            </button>
+            {running ? (
+              <button
+                type="button"
+                onClick={onPause}
+                disabled={!onPause}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white py-2.5 text-sm font-semibold text-amber-700 shadow-sm transition hover:bg-amber-50 disabled:opacity-60"
+              >
+                <Pause className="h-4 w-4" />
+                Pause after current step
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={insufficientBalance || paused}
+                onClick={onRun}
+                className="btn-n8n w-full rounded-lg py-2.5 text-sm font-semibold disabled:opacity-60"
+              >
+                Execute workflow
+              </button>
+            )}
             {paperCompleted && onNewPaper && (
               <button
                 type="button"

@@ -25,6 +25,7 @@ from pipeline.flow_validation import extract_topic, merge_reedit_section_node, v
 from export.paper_catalog import list_printable_papers
 from export.paper_templates import get_print_template, list_print_templates
 from pipeline.runner import persist_job_state, run_flow_pipeline, update_paper_files
+from pipeline.flow_runner import FlowPaused
 from pipeline.fix_flagged import fix_flagged_sections
 from pipeline.reedit_runner import _find_section_id, reedit_section
 from export.render import render_preview_html, save_pdf
@@ -117,6 +118,7 @@ class Job:
     failed_node_id: str | None = None
     notify_email: str | None = None
     can_resume: bool = False
+    pause_requested: bool = False
     user_id: str | None = None
     topic: str | None = None
     user_name: str | None = None
@@ -1019,8 +1021,8 @@ def resume_job(job_id: str, req: FlowRunRequest, user: AuthUser = Depends(requir
         raise HTTPException(404, "Job not found")
     _assert_job_access(job, user)
     with jobs_lock:
-        if job.status != "failed":
-            raise HTTPException(400, "Only failed jobs can be resumed.")
+        if job.status not in ("failed", "paused"):
+            raise HTTPException(400, "Only failed or paused jobs can be resumed.")
         if not job.can_resume:
             raise HTTPException(400, "No checkpoint found for this job — start a new run.")
         if active_run_limit_reached(jobs):
@@ -1046,6 +1048,25 @@ def resume_job(job_id: str, req: FlowRunRequest, user: AuthUser = Depends(requir
         daemon=True,
     )
     thread.start()
+    return JobResponse(job_id=job_id)
+
+
+@app.post("/api/jobs/{job_id}/pause", response_model=JobResponse)
+def pause_job(job_id: str, user: AuthUser = Depends(require_user)):
+    """Request a cooperative pause — the run stops after the current node."""
+    job = _get_job(job_id, user)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    _assert_job_access(job, user)
+    with jobs_lock:
+        if job.status in ("completed", "failed", "paused"):
+            raise HTTPException(400, "This run isn't active.")
+        job.pause_requested = True
+        job.events.append({
+            "t": time.time(),
+            "stage": "pausing",
+            "message": "Pausing — finishing the current step first…",
+        })
     return JobResponse(job_id=job_id)
 
 
@@ -1104,6 +1125,7 @@ def _run_job(job_id: str, nodes: list[dict], edges: list[dict], *, resume: bool 
         with jobs_lock:
             job.status = "running"
             job.error = None
+            job.pause_requested = False
             if resume:
                 job.events.append({
                     "t": time.time(),
@@ -1120,6 +1142,7 @@ def _run_job(job_id: str, nodes: list[dict], edges: list[dict], *, resume: bool 
             initial_meta=initial_meta,
             skip_node_ids=skip_ids,
             on_checkpoint=on_checkpoint,
+            should_pause=lambda: jobs[job_id].pause_requested,
         )
         persist_job_state(job_id, result, meta, nodes, edges)
         title = result.get("title") or result.get("topic") or "Paper"
@@ -1170,6 +1193,22 @@ def _run_job(job_id: str, nodes: list[dict], edges: list[dict], *, resume: bool 
             elapsed=elapsed,
             resumed=resume,
         )
+    except FlowPaused:
+        # Clean cooperative pause — state is checkpointed, job stays resumable.
+        with jobs_lock:
+            job.status = "paused"
+            job.pause_requested = False
+            job.can_resume = True
+            job.failed_node_id = None
+            job.flow_nodes = nodes
+            job.flow_edges = edges
+            job.events.append({
+                "t": time.time(),
+                "stage": "paused",
+                "message": "Paused — resume whenever you're ready.",
+            })
+        _persist_job(job)
+        return
     except Exception as exc:
         title = "Paper"
         with jobs_lock:
@@ -1690,7 +1729,7 @@ async def job_events(
                 import json
                 yield f"data: {json.dumps(ev)}\n\n"
 
-            if status in ("completed", "failed"):
+            if status in ("completed", "failed", "paused"):
                 import json
                 payload = {"stage": status, "result": result, "error": error}
                 yield f"data: {json.dumps(payload)}\n\n"

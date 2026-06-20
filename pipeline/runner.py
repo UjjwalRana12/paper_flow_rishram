@@ -55,6 +55,7 @@ def run_flow_pipeline(
     initial_meta: dict | None = None,
     skip_node_ids: set[str] | None = None,
     on_checkpoint=None,
+    should_pause=None,
 ) -> tuple[dict, pathlib.Path, pathlib.Path, float, dict]:
     """User-designed node graph from the visual UI."""
     t0 = time.perf_counter()
@@ -66,6 +67,7 @@ def run_flow_pipeline(
         initial_meta=initial_meta,
         skip_node_ids=skip_node_ids,
         on_checkpoint=on_checkpoint,
+        should_pause=should_pause,
     )
     elapsed = time.perf_counter() - t0
     topic = result.get("topic") or result.get("title") or "paper"

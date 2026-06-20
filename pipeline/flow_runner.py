@@ -28,6 +28,15 @@ from writing.uniqueness import build_phrase_registry
 
 ProgressFn = Callable[[str, str, dict], None]
 CheckpointFn = Callable[[PaperState, dict, str], None]
+PauseFn = Callable[[], bool]
+
+
+class FlowPaused(Exception):
+    """Raised to stop a run cleanly between nodes when a pause is requested.
+
+    Everything up to (and including) the previous node has been checkpointed,
+    so the job is resumable from where it stopped.
+    """
 
 
 @dataclass
@@ -149,6 +158,7 @@ def run_custom_flow(
     initial_meta: dict | None = None,
     skip_node_ids: set[str] | None = None,
     on_checkpoint: CheckpointFn | None = None,
+    should_pause: PauseFn | None = None,
 ) -> tuple[PaperState, dict]:
     """Run pipeline following the user's node graph order."""
     flow_nodes = [FlowNode(id=n["id"], kind=n["type"], data=n.get("data") or {}) for n in nodes]
@@ -197,6 +207,13 @@ def run_custom_flow(
     for node in order:
         kind = node.kind
         data = node.data
+
+        # Cooperative pause: stop cleanly before starting the next node. The
+        # previous node is already checkpointed, so the run resumes from here.
+        if node.id not in skip and should_pause and should_pause():
+            label = str(data.get("title") or data.get("label") or kind)
+            _emit(progress, "paused", f"Paused before: {label}", {"node_id": node.id})
+            raise FlowPaused()
 
         if node.id in skip:
             label = str(data.get("title") or data.get("label") or kind)

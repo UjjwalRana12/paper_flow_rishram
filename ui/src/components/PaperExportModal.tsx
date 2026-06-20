@@ -292,6 +292,8 @@ export default function PaperExportModal({
           </button>
         </div>
 
+        {/* Controls scroll in a capped area so the preview below always keeps real height */}
+        <div className="flex max-h-[42vh] shrink-0 flex-col overflow-y-auto">
         {selectedPaper && (
           <div className="flex flex-wrap items-center gap-3 border-b border-emerald-100 bg-emerald-50/40 px-5 py-2.5">
             <span className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800">
@@ -483,6 +485,7 @@ export default function PaperExportModal({
               </button>
             ))}
           </div>
+        </div>
         </div>
 
         <div className="relative min-h-0 flex-1 bg-gray-100">

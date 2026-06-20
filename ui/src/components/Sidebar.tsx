@@ -63,6 +63,8 @@ interface SidebarProps {
   onAddSectionPreset: (preset: (typeof SECTION_PRESETS)[number]) => void;
   onLoadWorkflow: (templateId: string) => void;
   estimateLabel?: string;
+  /** Disable adding/dragging nodes (e.g. while a run is executing). */
+  locked?: boolean;
   onClose?: () => void;
 }
 
@@ -74,6 +76,7 @@ export default function Sidebar({
   onAddSectionPreset,
   onLoadWorkflow,
   estimateLabel,
+  locked = false,
   onClose,
 }: SidebarProps) {
   const [workflow, setWorkflow] = useState<WorkflowTemplateMeta | null>(null);
@@ -205,14 +208,24 @@ export default function Sidebar({
                   <button
                     key={nt.type}
                     type="button"
-                    disabled={topicTaken}
+                    disabled={topicTaken || locked}
+                    draggable={!topicTaken && !locked}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(
+                        "application/paperflow",
+                        JSON.stringify({ kind: "node", type: nt.type }),
+                      );
+                      e.dataTransfer.effectAllowed = "copy";
+                    }}
                     title={
                       topicTaken
                         ? "One topic per paper — use Section nodes for more chapters"
-                        : undefined
+                        : locked
+                          ? "Pause or finish the run to edit the workflow"
+                          : "Drag onto the canvas, or tap to add"
                     }
                     onClick={() => handleAddNode(nt.type as NodeKind)}
-                    className="palette-item group flex w-full items-center gap-2.5 rounded-lg border border-gray-100 bg-white px-2.5 py-2 text-left disabled:cursor-not-allowed disabled:opacity-45"
+                    className="palette-item group flex w-full items-center gap-2.5 rounded-lg border border-gray-100 bg-white px-2.5 py-2 text-left disabled:cursor-not-allowed disabled:opacity-45 [&:not(:disabled)]:cursor-grab [&:not(:disabled)]:active:cursor-grabbing"
                   >
                     <span
                       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
@@ -223,10 +236,10 @@ export default function Sidebar({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[12px] font-semibold text-gray-700">{nt.label}</span>
                       <span className="block text-[9px] text-gray-400">
-                        {topicTaken ? "Already on canvas" : "Tap to add to canvas"}
+                        {topicTaken ? "Already on canvas" : "Drag or tap to add"}
                       </span>
                     </span>
-                    <Plus className="h-3.5 w-3.5 shrink-0 text-gray-300 group-hover:text-n8n-coral" />
+                    <GripVertical className="h-3.5 w-3.5 shrink-0 text-gray-300 group-hover:text-n8n-coral" />
                   </button>
                 );
               })}
@@ -244,8 +257,18 @@ export default function Sidebar({
                 <button
                   key={preset.title}
                   type="button"
+                  disabled={locked}
+                  draggable={!locked}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(
+                      "application/paperflow",
+                      JSON.stringify({ kind: "preset", preset }),
+                    );
+                    e.dataTransfer.effectAllowed = "copy";
+                  }}
                   onClick={() => handlePreset(preset)}
-                  className="rounded-lg border border-gray-100 bg-white px-2.5 py-2 text-left hover:border-indigo-200 hover:bg-indigo-50/50"
+                  title={locked ? "Pause or finish the run to edit the workflow" : "Drag onto the canvas, or tap to add"}
+                  className="rounded-lg border border-gray-100 bg-white px-2.5 py-2 text-left hover:border-indigo-200 hover:bg-indigo-50/50 disabled:cursor-not-allowed disabled:opacity-45 [&:not(:disabled)]:cursor-grab [&:not(:disabled)]:active:cursor-grabbing"
                 >
                   <p className="text-[11px] font-bold text-gray-800">+ {preset.title}</p>
                   <p className="mt-0.5 line-clamp-2 text-[9px] leading-snug text-gray-500">{preset.purpose}</p>

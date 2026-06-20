@@ -528,6 +528,17 @@ export async function resumeJob(
   return data.job_id as string;
 }
 
+export async function pauseJob(jobId: string): Promise<void> {
+  const res = await fetch(`${API}/jobs/${jobId}/pause`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+  });
+  if (!res.ok) {
+    const err = await res.text();
+    throw new Error(err || "Pause failed");
+  }
+}
+
 export async function fetchPaperPreviewHtml(
   resourceId: string,
   templateId: string,
@@ -837,7 +848,7 @@ export function subscribeJobEvents(
         try {
           const data = JSON.parse(msg.data);
           onEvent(data);
-          if (data.stage === "completed" || data.stage === "failed") {
+          if (data.stage === "completed" || data.stage === "failed" || data.stage === "paused") {
             es?.close();
             onDone();
           }

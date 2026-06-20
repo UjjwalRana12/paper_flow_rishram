@@ -88,11 +88,13 @@ export default function NodeShell({
         style={{ "--node-accent": theme.accent } as CSSProperties}
       >
         <div
-          className="h-1 rounded-t-xl transition-colors"
+          className={`h-1 rounded-t-xl transition-colors ${
+            executionStatus === "running" ? "node-bar-running" : ""
+          }`}
           style={{
             backgroundColor:
               executionStatus === "running"
-                ? "#ff6d5a"
+                ? undefined
                 : executionStatus === "done"
                   ? "#10b981"
                   : theme.accent,

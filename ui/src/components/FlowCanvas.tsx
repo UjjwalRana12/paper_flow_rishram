@@ -18,10 +18,11 @@ import {
   type OnSelectionChangeParams,
 } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
-import { Link2Off, Loader2, Menu, Play, Printer, Redo2, Trash2, Undo2, Workflow, Zap } from "lucide-react";
+import { AlertTriangle, Link2Off, Loader2, Menu, Play, Printer, Redo2, Trash2, Undo2, Workflow, X, Zap } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MobileBottomBar from "./MobileBottomBar";
 import ActiveRunStrip from "./ActiveRunStrip";
+import NodeNavigator from "./NodeNavigator";
 import StudioSteps, { type StudioStep } from "./StudioSteps";
 import {
   fetchNodeTypes,
@@ -31,6 +32,7 @@ import {
   fetchJob,
   fetchJobHistory,
   loadSharedWorkflow,
+  pauseJob,
   reeditSection,
   resumeJob,
   startRun,
@@ -69,6 +71,7 @@ import type {
   ReeditProgress,
 } from "../types/flow";
 import PaperExportModal from "./PaperExportModal";
+import RunConfirmModal from "./RunConfirmModal";
 import RunPanel from "./RunPanel";
 import Sidebar from "./Sidebar";
 import WorkflowSaveLoad from "./WorkflowSaveLoad";
@@ -158,6 +161,7 @@ function FitViewOnce({ ready }: { ready: boolean }) {
 
 function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   const { user, profile, pricing, refreshProfile, isAdmin } = useAuth();
+  const { screenToFlowPosition, setCenter } = useReactFlow();
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<FlowEdge>([]);
   const [palette, setPalette] = useState<Awaited<ReturnType<typeof fetchNodeTypes>>>([]);
@@ -165,6 +169,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   const [job, setJob] = useState<JobStatus | null>(null);
   const [showPanel, setShowPanel] = useState(true);
   const [showExport, setShowExport] = useState(false);
+  const [showRunConfirm, setShowRunConfirm] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [studioStep, setStudioStep] = useState<StudioStep>("build");
   const [lastJobId, setLastJobId] = useState<string | null>(null);
@@ -178,6 +183,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   const [currentStage, setCurrentStage] = useState<string | undefined>();
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
   const [runHint, setRunHint] = useState<string | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
   const [jobHistory, setJobHistory] = useState<JobHistoryItem[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [notifyEmail, setNotifyEmail] = useState("");
@@ -376,6 +382,9 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
           setShowExport(true);
           setPaperCompleted(true);
         }
+      } else if (j.status === "paused") {
+        finishExecutionState();
+        setRunHint("Paused — resume from the run panel when ready.");
       } else if (opts?.fromReedit) {
         setReeditProgress(null);
       }
@@ -652,6 +661,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
 
   const onConnect = useCallback(
     (conn: Connection) => {
+      if (running) return;
       saveHistory();
       setEdges((eds) =>
         addEdge(
@@ -660,7 +670,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
         ),
       );
     },
-    [setEdges, saveHistory],
+    [setEdges, saveHistory, running],
   );
 
   const onReconnectStart = useCallback(() => {
@@ -772,7 +782,8 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
   }, [nodes, edges, setNodes, setEdges, saveHistory, paperCompleted]);
 
   const onAddNode = useCallback(
-    (type: NodeKind) => {
+    (type: NodeKind, position?: { x: number; y: number }) => {
+      if (running) return;
       if (
         !isAdmin &&
         type === "topic" &&
@@ -789,28 +800,30 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
       }
       saveHistory();
       const id = newNodeId(type);
-      const x = 120 + Math.random() * 400;
-      const y = 80 + Math.random() * 320;
+      const pos = position ?? { x: 120 + Math.random() * 400, y: 80 + Math.random() * 320 };
       setNodes((nds) => [
         ...nds,
-        { id, type, position: { x, y }, data: defaultDataForType(type) },
+        { id, type, position: pos, data: defaultDataForType(type) },
       ]);
     },
-    [setNodes, saveHistory, paperCompleted, isAdmin],
+    [setNodes, saveHistory, paperCompleted, isAdmin, running],
   );
 
   const onAddSectionPreset = useCallback(
-    (preset: { title: string; purpose: string; targetWords: number; includeFigure: boolean }) => {
+    (
+      preset: { title: string; purpose: string; targetWords: number; includeFigure: boolean },
+      position?: { x: number; y: number },
+    ) => {
+      if (running) return;
       saveHistory();
       const id = newNodeId("section");
-      const x = 120 + Math.random() * 400;
-      const y = 80 + Math.random() * 320;
+      const pos = position ?? { x: 120 + Math.random() * 400, y: 80 + Math.random() * 320 };
       setNodes((nds) => [
         ...nds,
         {
           id,
           type: "section",
-          position: { x, y },
+          position: pos,
           data: {
             label: preset.title,
             title: preset.title,
@@ -822,7 +835,37 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
         },
       ]);
     },
-    [setNodes, saveHistory],
+    [setNodes, saveHistory, running],
+  );
+
+  const onDragOver = useCallback((e: React.DragEvent) => {
+    if (e.dataTransfer.types.includes("application/paperflow")) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    }
+  }, []);
+
+  const onDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      if (running) {
+        setRunHint("Pause or finish the run before editing the workflow.");
+        return;
+      }
+      const raw = e.dataTransfer.getData("application/paperflow");
+      if (!raw) return;
+      const position = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      try {
+        const payload = JSON.parse(raw) as
+          | { kind: "node"; type: NodeKind }
+          | { kind: "preset"; preset: { title: string; purpose: string; targetWords: number; includeFigure: boolean } };
+        if (payload.kind === "node") onAddNode(payload.type, position);
+        else if (payload.kind === "preset") onAddSectionPreset(payload.preset, position);
+      } catch {
+        /* ignore malformed drops */
+      }
+    },
+    [running, screenToFlowPosition, onAddNode, onAddSectionPreset],
   );
 
   const flagTopicValidation = useCallback(
@@ -1023,11 +1066,16 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     const topicNode = nodes.find((n) => n.type === "topic");
     const topic = String((topicNode?.data as { topic?: string })?.topic ?? "").trim();
     if (!topic) {
-      setRunHint("Enter your research topic in the first node before executing.");
+      setRunError(
+        topicNode
+          ? "Your Research Topic node is empty — type a topic before executing."
+          : "Add a Research Topic node and enter a topic before executing.",
+      );
       flagTopicValidation(true);
       setShowPanel(true);
       return;
     }
+    setRunError(null);
     flagTopicValidation(false);
     setRunHint(null);
     setShowPanel(true);
@@ -1055,6 +1103,40 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     }
   }, [nodes, edges, notifyEmail, referralCode, resetExecutionState, subscribeToJob, flagTopicValidation, refreshProfile, refreshJobHistory]);
 
+  // Open the pre-run confirmation popup (cost + discount) instead of running directly.
+  const requestRun = useCallback(() => {
+    const topicNode = nodesRef.current.find((n) => n.type === "topic");
+    const topic = String((topicNode?.data as { topic?: string })?.topic ?? "").trim();
+    if (!topic) {
+      setRunError(
+        topicNode
+          ? "Your Research Topic node is empty — type a topic before executing."
+          : "Add a Research Topic node and enter a topic before executing.",
+      );
+      flagTopicValidation(true);
+      // Bring the offending node into view so the pulsing highlight is visible.
+      if (topicNode) {
+        const w = (topicNode as { measured?: { width?: number }; width?: number }).measured?.width
+          ?? (topicNode as { width?: number }).width ?? 260;
+        const h = (topicNode as { measured?: { height?: number }; height?: number }).measured?.height
+          ?? (topicNode as { height?: number }).height ?? 160;
+        setCenter(topicNode.position.x + w / 2, topicNode.position.y + h / 2, {
+          zoom: 1.1,
+          duration: 500,
+        });
+      }
+      return;
+    }
+    setRunError(null);
+    setRunHint(null);
+    setShowRunConfirm(true);
+  }, [flagTopicValidation, setCenter]);
+
+  const confirmRun = useCallback(() => {
+    setShowRunConfirm(false);
+    onRun();
+  }, [onRun]);
+
   const onResume = useCallback(async () => {
     if (!job?.id || !job.can_resume) return;
     setShowPanel(true);
@@ -1079,6 +1161,17 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
       setRunning(false);
     }
   }, [job, nodes, edges, notifyEmail, applyExecutionState, subscribeToJob]);
+
+  const onPause = useCallback(async () => {
+    const id = liveRunIdRef.current ?? viewingJobId ?? job?.id ?? lastJobId;
+    if (!id) return;
+    try {
+      await pauseJob(id);
+      setRunHint("Pausing — will stop cleanly after the current step…");
+    } catch (err) {
+      setRunHint(err instanceof Error ? err.message : "Could not pause this run.");
+    }
+  }, [viewingJobId, job?.id, lastJobId]);
 
   const onNewPaper = useCallback(() => {
     // Unlock and clear the finished run so the user can enter a new topic.
@@ -1155,10 +1248,10 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
       }
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !running) {
         e.preventDefault();
-        onRun();
+        requestRun();
       }
     },
-    [selected, selectedEdgeList, deleteSelected, selectAllNodes, running, onRun, handleUndo, handleRedo],
+    [selected, selectedEdgeList, deleteSelected, selectAllNodes, running, requestRun, handleUndo, handleRedo],
   );
 
   const runEstimate = useMemo(() => estimateRun(nodes, appSettings), [nodes, appSettings]);
@@ -1167,6 +1260,21 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     return !String((t?.data as { topic?: string })?.topic ?? "").trim();
   }, [nodes]);
   const hasTopicNode = useMemo(() => nodes.some((n) => n.type === "topic"), [nodes]);
+
+  // Clear the empty-topic error once the user fills the topic in.
+  useEffect(() => {
+    if (!topicEmpty && runError) {
+      setRunError(null);
+      flagTopicValidation(false);
+    }
+  }, [topicEmpty, runError, flagTopicValidation]);
+
+  // Auto-dismiss the error toast after a few seconds.
+  useEffect(() => {
+    if (!runError) return;
+    const t = window.setTimeout(() => setRunError(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [runError]);
 
   const minimapNodeColor = useCallback((node: Node) => {
     const kind = node.type as NodeKind;
@@ -1237,6 +1345,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
       onAddSectionPreset={onAddSectionPreset}
       onLoadWorkflow={onLoadWorkflow}
       estimateLabel={runEstimate.label}
+      locked={running}
       onClose={() => setSidebarOpen(false)}
     />
   );
@@ -1389,8 +1498,8 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
             </button>
             <button
               type="button"
-              disabled={running || topicEmpty}
-              onClick={onRun}
+              disabled={running}
+              onClick={requestRun}
               className="btn-n8n hidden items-center gap-1.5 rounded-lg px-4 py-2 text-sm shadow-sm disabled:opacity-60 lg:inline-flex"
             >
               <Play className="h-3.5 w-3.5" fill="currentColor" />
@@ -1415,6 +1524,25 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
 
         <div className="relative min-h-0 flex-1 pb-[4.5rem] lg:pb-0">
           <WelcomeGuide topicEmpty={topicEmpty && !running} onLoadLinear={() => onLoadWorkflow("quality-linear")} />
+          {runError && (
+            <div className="pointer-events-none absolute left-1/2 top-3 z-30 flex w-[min(92vw,460px)] -translate-x-1/2 justify-center">
+              <div
+                role="alert"
+                className="pointer-events-auto flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 shadow-lg ring-1 ring-red-100"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-500" />
+                <p className="text-[12px] font-semibold leading-snug text-red-700">{runError}</p>
+                <button
+                  type="button"
+                  onClick={() => setRunError(null)}
+                  className="-mr-1 -mt-0.5 rounded-md p-1 text-red-400 transition hover:bg-red-100 hover:text-red-600"
+                  aria-label="Dismiss"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -1431,11 +1559,16 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
             onSelectionDragStart={onSelectionDragStart}
             onSelectionDragStop={onSelectionDragStop}
             onPaneClick={() => canvasRef.current?.focus()}
+            onDrop={onDrop}
+            onDragOver={onDragOver}
             nodeTypes={nodeTypes}
-            edgesReconnectable
+            nodesDraggable={!running}
+            nodesConnectable={!running}
+            edgesReconnectable={!running}
             elementsSelectable
             selectionOnDrag
             selectionMode={SelectionMode.Partial}
+            panOnScroll
             panOnDrag={[1, 2]}
             panActivationKeyCode="Space"
             selectNodesOnDrag={false}
@@ -1449,6 +1582,13 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
             deleteKeyCode={null}
           >
             <FitViewOnce ready={canvasReady} />
+            <Panel position="top-center" className="!mt-2 max-w-full">
+              <NodeNavigator
+                steps={runNodeSteps}
+                activeId={activeNodeId}
+                completedIds={completedNodeIdsList}
+              />
+            </Panel>
             <Background variant={BackgroundVariant.Dots} gap={18} size={1.2} color="#d1d5db" />
             <Controls position="bottom-left" showInteractive={false} />
             <MiniMap
@@ -1469,7 +1609,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
                 </p>
               ) : (
                 <p className="rounded-full border border-gray-200 bg-white/95 px-4 py-1.5 text-[10px] text-gray-500 shadow-sm">
-                  Drag to select · ⌘/Ctrl+A select all · Delete to remove · Shift+click multi-select · Space+drag to pan
+                  Scroll to pan · ⌘/Ctrl+scroll to zoom · drag to select · Space+drag to pan · tap a chip above to jump to a node
                 </p>
               )}
             </Panel>
@@ -1502,6 +1642,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
             onWalletRefresh={refreshProfile}
             onRun={onRun}
             onResume={onResume}
+            onPause={onPause}
             paperCompleted={paperCompleted}
             onNewPaper={onNewPaper}
             onClose={() => setShowPanel(false)}
@@ -1528,6 +1669,21 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
             onClose={() => setShowExport(false)}
           />
         )}
+        <RunConfirmModal
+          open={showRunConfirm}
+          topic={canvasTopic}
+          nodeCount={nodes.length}
+          sectionCount={sectionCount}
+          estimateLabel={runEstimate.label}
+          pricing={pricing}
+          walletBalance={profile?.wallet_balance}
+          isAdmin={isAdmin}
+          referralCode={referralCode}
+          onReferralCodeChange={setReferralCode}
+          running={running}
+          onConfirm={confirmRun}
+          onClose={() => setShowRunConfirm(false)}
+        />
       </div>
 
       <MobileBottomBar
@@ -1543,7 +1699,7 @@ function FlowCanvasInner({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
           setStudioStep("run");
           setShowPanel((v) => !v);
         }}
-        onExecute={onRun}
+        onExecute={requestRun}
         onPreview={() => {
           setStudioStep("preview");
           setShowExport(true);
